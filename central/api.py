@@ -1,0 +1,408 @@
+"""The v1 trainer service and a separate, administrator-only dashboard."""
+import asyncio
+import logging
+import secrets
+import time
+from pathlib import Path
+
+from aiohttp import web, WSMsgType
+
+from . import operator, enrollment
+from .packets import MIB, Problem, decode, encode, identifier, require, sha, uid, utc
+from .storage import ROOT, audit
+from .training import rollback, train_one
+
+LOG=logging.getLogger('server')
+API='/api/v1'
+JS=web.json_response
+
+
+@web.middleware
+async def errors(request, handler):
+    try:
+        response=await handler(request)
+    except Problem as e:
+        response=JS({'error':str(e)},status=e.code)
+    except web.HTTPException as e:
+        response=JS({'error':e.reason},status=e.status)
+    except Exception:
+        LOG.exception('Request failed')
+        response=JS({'error':'Internal error. Check server log.'},status=500)
+    if not response.prepared:
+        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+          'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+          'Referrer-Policy':'no-referrer'})
+    return response
+
+
+async def body(r):
+    require((r.content_length or 0)<=MIB, 'JSON too large',413)
+    data=await r.read()
+    require(len(data)<=MIB, 'JSON too large',413)
+    return decode(data)
+
+
+def bearer(r):
+    scheme,_,token=r.headers.get('Authorization','').partition(' ')
+    require(scheme.lower()=='bearer' and token and token.isascii(),'Authentication required',401)
+    return token
+
+
+def build(store,admin_token,worker=True,discord_config=None):
+    app=web.Application(middlewares=[errors],client_max_size=32*MIB)
+    routes=web.RouteTableDef()
+    ingestion=asyncio.Semaphore(2)
+    wake=asyncio.Event()
+    stop=asyncio.Event()
+    admin_lock=asyncio.Lock()
+    discord_state={'enabled':bool(discord_config),'connected':False}
+    store.recover()
+
+    def auth(r,joining=False,hello=None,body_data=None):
+        token=hello.get('trainer_token') if hello is not None else bearer(r)
+        require(isinstance(token,str) and token,'Missing credentials',401)
+        key=sha(token.encode())
+        with store.db() as db:
+            row=db.execute('SELECT c.*,t.session,s.cursor FROM credentials c LEFT JOIN trainers t ON c.owner=t.id LEFT JOIN sessions s ON s.id=t.session WHERE hash=?',
+                           (key,)).fetchone()
+        require(row and not row['revoked'],'Invalid or revoked trainer token',401)
+        if joining:
+            return key
+        if hello is not None:
+            require(hello.get('type')=='hello' and hello.get('device_id')==row['owner'],'Wrong websocket owner',403)
+        payload=hello if hello is not None else (body_data or {})
+        if 'device_id' in payload:
+            require(payload['device_id']==row['owner'],'Device mismatch',403)
+        session=r.headers.get('X-Session-ID') or payload.get('session_id')
+        if not session and row['cursor'] and hello is None:
+            session=row['session']
+        require(session and session==row['session'],'Reconnect to establish a session',401)
+        return row['owner'],session
+
+    def admin(r):
+        require(secrets.compare_digest(bearer(r),admin_token),'Administrator token required',403)
+
+    @routes.get(API+'/health')
+    async def health(r):
+        return JS({'ok':True,'protocol_version':1,'server_time':utc()})
+
+    @routes.post(API+'/trainers/register')
+    @routes.post(API+'/trainers/connect')
+    async def join(r):
+        data=await body(r)
+        if r.path.endswith('/register') and 'trainer_token' in data:
+            enrollment.request_approval(store,bearer(r),data)
+        key=auth(r,True)
+        device=identifier(data.get('device_id'))
+        name=data.get('trainer_name',data.get('display_name'))
+        require(isinstance(name,str) and name.strip() and len(name)<=64 and name.isprintable(),'Invalid trainer name')
+        require(str(data.get('protocol_version'))=='1','Protocol mismatch',409)
+        connect=r.path.endswith('/connect')
+        answer={'protocol_version':1,'trainer_id':device,'maps':list(store.profiles),'server_time':utc()}
+        registration={k:data[k] for k in ('connection_date','client_version','resolution','map_id') if k in data}
+        with store.db(True) as db:
+            cred=db.execute('SELECT * FROM credentials WHERE hash=?',(key,)).fetchone()
+            require(cred['owner'] in (None,device),'Token already bound to another device',403)
+            existing=db.execute('SELECT hash FROM credentials WHERE owner=?',(device,)).fetchone()
+            require(not existing or existing['hash']==key,'Device already registered with a different token',409)
+            db.execute('UPDATE credentials SET owner=? WHERE hash=?',(device,key))
+            db.execute("""INSERT INTO trainers(id,name,joined,registration) VALUES(?,?,?,?)
+                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,registration=excluded.registration""",
+                       (device,name.strip(),utc(),str(registration)[:2048]))
+            if connect:
+                session=uid()
+                mid=data.get('map_id')
+                cursor=int('display_name' in data and 'trainer_name' not in data)
+                if mid is not None:
+                    require(isinstance(mid,str) and mid in store.profiles,'Map not provisioned',409)
+                    cfg=store.profiles[mid]
+                    require(data.get('mode',cfg['spec']['mode'])==cfg['spec']['mode'],'Wrong mode',409)
+                    answer.update(hero=cfg['spec']['hero'],hero_locked=True,map_id=mid,mode=cfg['spec']['mode'],
+                                  fingerprint=cfg['fingerprint'],map_revision=cfg['fingerprint_body']['map_revision'])
+                db.execute('DELETE FROM sessions WHERE id IN (SELECT session FROM trainers WHERE id=?)',(device,))
+                db.execute('INSERT INTO sessions VALUES(?,?,NULL,?)',(session,mid,cursor))
+                answer['session_id']=session
+                db.execute("""UPDATE trainers SET session=?,connected=1,seen=?,status='{}' WHERE id=?""",
+                           (session,time.time(),device))
+                db.execute("UPDATE commands SET status='expired' WHERE trainer_id=? AND status IN ('pending','received')",(device,))
+            audit(db,device,device,'connect' if connect else 'register')
+        return JS(answer)
+
+    @routes.post(API+'/trainers/heartbeat')
+    async def beat(r):
+        data=await body(r)
+        return JS(operator.heartbeat(store,*auth(r,body_data=data),data))
+
+    @routes.post(API+'/trainers/disconnect')
+    async def disconnect(r):
+        device,session=auth(r,body_data=await body(r))
+        with store.db(True) as db:
+            db.execute('UPDATE trainers SET session=NULL,connected=0 WHERE id=? AND session=?',(device,session))
+        return JS({'ok':True})
+
+    @routes.get(API+'/live')
+    async def live(r):
+        header_auth='Authorization' in r.headers
+        if header_auth:
+            device,session=auth(r)
+        ws=web.WebSocketResponse(heartbeat=15,max_msg_size=16384)
+        await ws.prepare(r)
+        sent={}
+        try:
+            hello=None
+            if not header_auth:
+                msg=await ws.receive(timeout=5)
+                require(msg.type==WSMsgType.TEXT,'Hello required')
+                hello=decode(msg.data)
+                device,session=auth(r,hello=hello)
+            ping=time.monotonic()
+            while not ws.closed:
+                require(auth(r,hello=hello)==(device,session),'Session replaced',401)
+                if hello and time.monotonic()-ping>4:
+                    await ws.send_json({'type':'ping'})
+                    ping=time.monotonic()
+                for cmd in operator.pending(store,device,session):
+                    cid=cmd['command_id']
+                    if time.time()-sent.get(cid,0)>3:
+                        await ws.send_json({'type':'command',**cmd,'command':cmd})
+                        sent[cid]=time.time()
+                try:
+                    msg=await ws.receive(timeout=.35)
+                except asyncio.TimeoutError:
+                    continue
+                if msg.type!=WSMsgType.TEXT:
+                    break
+                obj=decode(msg.data)
+                require(obj.get('type')=='heartbeat' and isinstance(obj.get('data'),dict),'Use heartbeat messages')
+                reply=operator.heartbeat(store,device,session,obj['data'])
+                await ws.send_json({'type':'heartbeat',**reply})
+                sent={k:v for k,v in sent.items() if time.time()-v<20}
+        except asyncio.TimeoutError:
+            await ws.close(code=1008)
+        except Problem as e:
+            await ws.close(code=1008,message=str(e).encode()[:100])
+        finally:
+            await ws.close()
+        return ws
+
+    @routes.post(API+'/commands/{cid}/ack')
+    async def ack(r):
+        data=await body(r)
+        return JS(operator.acknowledge(store,*auth(r,body_data=data),r.match_info['cid'],data))
+
+    def profile(data):
+        mid=data.get('map_id')
+        require(isinstance(mid,str) and mid in store.profiles,'Map not provisioned',404)
+        require(data.get('fingerprint')==store.profiles[mid]['fingerprint'],'Training profile mismatch',409)
+        return mid
+
+    @routes.get(API+'/maps/{mid}')
+    async def geometry(r):
+        auth(r)
+        mid=r.match_info['mid']
+        path=store.folder(mid)/'geometry/geometry.json'
+        cfg=store.profiles[mid]
+        geo=decode(path.read_bytes())
+        x,y,x1,y1=geo['field']
+        payload=encode({'spec':cfg['spec'],'fingerprint':cfg['fingerprint'],'geometry':geo,
+                   **cfg['fingerprint_body'],'slots':[{**s,'i':s['id']} for s in cfg['spec']['slots']],
+                   'revision':cfg['fingerprint_body']['map_revision'],
+                   'reference_screen':geo['canonical']['frame'],'field':{'left':x,'top':y,'width':x1-x,'height':y1-y},
+                   'reference_url':API+'/maps/'+mid+'/reference'})
+        return web.Response(body=payload,content_type='application/json',headers={'X-Sha256':sha(payload)})
+
+    @routes.get(API+'/maps/{mid}/reference')
+    async def reference(r):
+        auth(r)
+        path=store.folder(r.match_info['mid'])/'geometry/reference.jpg'
+        return web.Response(body=path.read_bytes(),content_type='image/jpeg')
+
+    @routes.get(API+'/models/latest')
+    async def latest(r):
+        auth(r)
+        mid=profile(r.query)
+        model=store.current(mid)
+        url=API+'/models/'+model['id']
+        return JS({**model,'model_id':model['id'],'download_url':url,'knowledge_url':url+'/knowledge',
+            **store.profiles[mid]['fingerprint_body'],'spec':store.profiles[mid]['spec'],'fingerprint':store.profiles[mid]['fingerprint']})
+
+    @routes.get(API+'/models/{vid}')
+    @routes.get(API+'/models/{vid}/knowledge')
+    @routes.get(API+'/knowledge/latest')
+    async def download(r):
+        _,session=auth(r)
+        with store.db() as db:
+            pinned=db.execute('SELECT * FROM sessions WHERE cursor=1 AND id=?',(session,)).fetchone()
+        if 'vid' in r.match_info:
+            m=store.model(r.match_info['vid'])
+        elif pinned and pinned['pinned'] and pinned['map_id']==r.query.get('map_id'):
+            m=store.model(pinned['pinned'])
+        else:
+            m=store.current(profile(r.query))
+        is_model='knowledge' not in r.path
+        data=await asyncio.to_thread(store.artifact,m,'models' if is_model else 'knowledge')
+        return web.Response(body=data,content_type='application/octet-stream' if is_model else 'application/json',
+                           headers={'X-Model-ID':m['id'],'X-Content-SHA256':sha(data),'X-Sha256':sha(data)})
+
+    @routes.post(API+'/sync/inventory')
+    async def inventory(r):
+        auth(r)
+        data=await body(r)
+        device,session=auth(r,body_data=data)
+        if 'maps' in data:
+            return JS(enrollment.cursor_inventory(store,device,session,data))
+        ans={'missing_games':[],'missing_legacy':[],'conflicts':[],'known':[]}
+        with store.db() as db:
+            for group in ('games','legacy'):
+                items=data.get(group,[])
+                require(isinstance(items,list) and len(items)<=500,'Inventory batch limit is 500')
+                for item in items:
+                    require(isinstance(item,dict) and isinstance(item.get('sha256'),str)
+                            and len(item['sha256'])==64 and item.get('map_id') in store.profiles,'Invalid inventory entry')
+                    if group=='games':
+                        key=identifier(item.get('game_id'))
+                        row=db.execute('SELECT * FROM games WHERE game_id=?',(key,)).fetchone()
+                    else:
+                        key=item['sha256']
+                        row=db.execute('SELECT * FROM games WHERE sha256=? AND trainer_id=?',(key,device)).fetchone()
+                    if not row:
+                        ans['missing_'+group].append(key)
+                    elif row['trainer_id']!=device or row['sha256']!=item['sha256'] or row['map_id']!=item['map_id']:
+                        ans['conflicts'].append(key)
+                    else:
+                        ans['known'].append(store.receipt(row))
+        return JS(ans)
+
+    @routes.post(API+'/games/start')
+    async def start(r):
+        o=await body(r)
+        device,_=auth(r,body_data=o)
+        mid=profile(o)
+        vid=identifier(o.get('model_id'))
+        gid=identifier(o.get('game_id'))
+        require(store.model(vid)['map_id']==mid,'Model belongs to another map',409)
+        with store.db(True) as db:
+            db.execute('INSERT OR IGNORE INTO starts VALUES(?,?,?,?,?)',(gid,device,mid,vid,utc()))
+            existing=db.execute('SELECT * FROM starts WHERE game_id=?',(gid,)).fetchone()
+            require(tuple(existing)[1:4]==(device,mid,vid),'Game already claimed',409)
+        return JS({'game_id':gid,'ok':True})
+
+    @routes.post(API+'/sync/import')
+    @routes.post(API+'/games/upload')
+    async def upload(r):
+        device,sess=auth(r)
+        require(not r.headers.get('Content-Encoding'),'Send raw ZIP bytes',415)
+        async with ingestion:
+            try:
+                data=await asyncio.wait_for(r.read(),timeout=60)
+            except asyncio.TimeoutError:
+                raise Problem('Upload timed out',408)
+            require(sha(data)==(r.headers.get('X-Content-SHA256') or r.headers.get('X-Sha256')),'Archive checksum missing or wrong')
+            require(auth(r)==(device,sess),'Stale session',401)
+            try:
+                if r.path.endswith('/import') and 'X-Kind' in r.headers:
+                    return JS(await asyncio.to_thread(enrollment.historical_file,store,device,
+                                    r.headers.get('X-Map-Id'),r.headers['X-Kind'],data))
+                answer,code=await asyncio.to_thread(store.ingest,data,device,r.path.endswith('/import'),
+                                                     r.headers.get('X-Game-Id'),r.headers.get('X-Map-Id'))
+                if 'X-Sha256' in r.headers:
+                    review=answer['state'] if answer['state'] in ('held','rejected','archived') else 'accepted'
+                    answer.update(review_state=review,training=answer['state'],duplicate=code==200,stored=True)
+            except Problem as exc:
+                with store.db(True) as db:
+                    audit(db,device,sha(data)[:16],'invalid packet',str(exc))
+                raise
+        wake.set()
+        return JS(answer,status=code)
+
+    @routes.get(API+'/games/{gid}/status')
+    async def status(r):
+        device,_=auth(r)
+        with store.db() as db:
+            row=db.execute('SELECT * FROM games WHERE game_id=? AND trainer_id=?',
+                           (identifier(r.match_info['gid']),device)).fetchone()
+        require(row,'Unknown game',404)
+        return JS(store.receipt(row))
+
+    @routes.get('/admin/state')
+    async def state(r):
+        admin(r)
+        return JS({**await asyncio.to_thread(operator.summary,store),'discord':discord_state})
+
+    @routes.post('/admin/{action}')
+    async def manage(r):
+        admin(r)
+        data=await body(r)
+        action=r.match_info['action']
+        target=data.get('id')
+        if action=='historical':
+            async with admin_lock:
+                answer=await asyncio.to_thread(enrollment.queue_history,store,data.get('map_id'),
+                                               data.get('sha256'),data.get('reason'))
+            return JS(answer)
+        if action in ('approve','deny'):
+            enrollment.approve(store,target,action=='approve')
+            return JS({'ok':True})
+        if action=='command':
+            return JS({'command_id':operator.send(store,target,data.get('action'),'web',data.get('percent'))})
+        if action=='provision':
+            require(isinstance(data.get('label'),str) and data['label'].strip(),'Trainer label required')
+            return JS({'token':store.provision(data['label'])})
+        if action=='revoke':
+            with store.db(True) as db:
+                require(db.execute('UPDATE credentials SET revoked=1,owner=NULL WHERE owner=?',(identifier(target),)).rowcount,
+                        'Trainer not bound',404)
+                db.execute('UPDATE trainers SET connected=0,session=NULL WHERE id=?',(target,))
+                audit(db,'admin',target,'revoked')
+            return JS({'ok':True})
+        if action=='backup':
+            async with admin_lock:
+                dest=await asyncio.to_thread(store.backup)
+            return JS({'backup':dest.name})
+        if action=='rollback':
+            async with admin_lock:
+                await asyncio.to_thread(rollback,store,target)
+            return JS({'ok':True})
+        store.review(action,target,data.get('reason',''))
+        wake.set()
+        return JS({'ok':True})
+
+    @routes.get('/')
+    @routes.get('/app.js')
+    @routes.get('/app.css')
+    async def ui(r):
+        name=r.path[1:] or 'index.html'
+        return web.Response(body=(ROOT/'web'/name).read_bytes(),content_type={
+            'index.html':'text/html','app.js':'text/javascript','app.css':'text/css'}[name])
+
+    async def learner():
+        while not stop.is_set():
+            wake.clear()
+            try:
+                if await asyncio.to_thread(train_one,store):
+                    continue
+                await asyncio.wait_for(wake.wait(),timeout=5)
+            except asyncio.TimeoutError:
+                continue
+            except Exception:
+                LOG.exception('Worker error')
+                await asyncio.sleep(3)
+
+    async def resources(_):
+        task=asyncio.create_task(learner()) if worker else None
+        bot_task=None
+        if discord_config:
+            from .discord_feed import serve
+            bot_task=asyncio.create_task(serve(store,discord_config,discord_state))
+        yield
+        stop.set()
+        wake.set()
+        if task:
+            await task
+        if bot_task:
+            bot_task.cancel()
+            await asyncio.gather(bot_task,return_exceptions=True)
+
+    app.add_routes(routes)
+    app.cleanup_ctx.append(resources)
+    return app

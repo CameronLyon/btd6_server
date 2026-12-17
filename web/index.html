@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BTD6AI · Training server</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
+<body>
+<svg class="symbols" aria-hidden="true"><symbol id="mark" viewBox="0 0 40 40"><path fill="currentColor" d="M2 8 19 0l17 8-17 8zm0 8 17 8 17-8v7l-17 8-17-8zm0 12 17 8 17-8v4l-17 8-17-8Z"/></symbol></svg>
+<section id="login">
+<form id="gate"><svg class="logo"><use href="#mark"/></svg><div class="caps">BTD6AI &nbsp; / &nbsp; Operator access</div>
+<h1>Training server</h1><p>Use the administrator key on the host computer. The launch window shows its location.</p>
+<label for="token">Administrator key</label><input id="token" type="password" required autocomplete="off" autofocus>
+<button class="primary">Open dashboard &nbsp; →</button><p id="loginError" role="alert"></p></form></section>
+<div id="shell" hidden>
+<aside><div class="brand"><svg class="logo"><use href="#mark"/></svg><div>BTD6AI<small>Training server</small></div></div>
+<nav id="nav" aria-label="Dashboard"></nav><div class="foot"><div id="connection"></div><div id="feed"></div><button id="logout">Sign out</button></div></aside>
+<main><header><div><div class="caps" id="eyebrow"></div><h1 id="title"></h1></div>
+<div class="tools"><select aria-label="Active map" id="map"></select><button id="invite" class="primary">+ Add trainer</button></div></header>
+<p role="alert" id="warning" hidden></p><section id="content"></section></main></div>
+<dialog id="dialog"><form id="form"><h2 id="caption"></h2><p id="prompt"></p><input id="field" aria-labelledby="caption" autocomplete="off"><p id="reason" role="alert"></p><div class="tools"><button type="button" id="cancel">Cancel</button><button class="primary" id="confirm">Confirm</button></div></form></dialog>
+<div id="toast" hidden role="status"></div>
+</body></html>

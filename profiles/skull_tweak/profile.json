@@ -1,0 +1,648 @@
+{
+  "spec": {
+    "map_id": "skull_tweak",
+    "mode": "test",
+    "hero": "silas",
+    "obs_dim": 392,
+    "n_actions": 1038,
+    "hidden": [
+      128,
+      128
+    ],
+    "towers": [
+      "dart_monkey",
+      "boomerang",
+      "bomb_shooter",
+      "tack_shooter",
+      "ice_monkey",
+      "sniper_monkey",
+      "wizard_monkey",
+      "banana_farm",
+      "glue_gunner",
+      "desperado",
+      "monkey_sub",
+      "monkey_buccaneer",
+      "monkey_ace",
+      "heli_pilot",
+      "super_monkey",
+      "ninja_monkey",
+      "alchemist",
+      "druid",
+      "mermonkey",
+      "skywarden",
+      "spike_factory",
+      "monkey_village",
+      "engineer",
+      "bloonscrapper",
+      "beast_handler",
+      "mortar",
+      "dartling",
+      "silas"
+    ],
+    "gamma": 0.98,
+    "n_step": 8,
+    "reward": "0465cddb29",
+    "observation_schema": "pr1-screen-board-v1",
+    "action_schema": "pr1-slots-v1",
+    "slots": [
+      {
+        "id": 0,
+        "xy": [
+          760,
+          377
+        ],
+        "u": 0.2991453,
+        "v": 0.16089109,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 1,
+        "xy": [
+          820,
+          297
+        ],
+        "u": 0.32478632,
+        "v": 0.11138614,
+        "kind": "land",
+        "large": false,
+        "room": 4
+      },
+      {
+        "id": 2,
+        "xy": [
+          2300,
+          1637
+        ],
+        "u": 0.95726496,
+        "v": 0.94059406,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 3,
+        "xy": [
+          240,
+          297
+        ],
+        "u": 0.07692308,
+        "v": 0.11138614,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 4,
+        "xy": [
+          740,
+          477
+        ],
+        "u": 0.29059829,
+        "v": 0.22277228,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 5,
+        "xy": [
+          2380,
+          1577
+        ],
+        "u": 0.99145299,
+        "v": 0.90346535,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 6,
+        "xy": [
+          240,
+          1217
+        ],
+        "u": 0.07692308,
+        "v": 0.68069307,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 7,
+        "xy": [
+          2200,
+          1637
+        ],
+        "u": 0.91452991,
+        "v": 0.94059406,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 8,
+        "xy": [
+          240,
+          397
+        ],
+        "u": 0.07692308,
+        "v": 0.17326733,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 9,
+        "xy": [
+          720,
+          277
+        ],
+        "u": 0.28205128,
+        "v": 0.0990099,
+        "kind": "land",
+        "large": false,
+        "room": 8
+      },
+      {
+        "id": 10,
+        "xy": [
+          240,
+          197
+        ],
+        "u": 0.07692308,
+        "v": 0.04950495,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 11,
+        "xy": [
+          240,
+          497
+        ],
+        "u": 0.07692308,
+        "v": 0.23514851,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 12,
+        "xy": [
+          240,
+          1117
+        ],
+        "u": 0.07692308,
+        "v": 0.61881188,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 13,
+        "xy": [
+          240,
+          1317
+        ],
+        "u": 0.07692308,
+        "v": 0.74257426,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 14,
+        "xy": [
+          860,
+          197
+        ],
+        "u": 0.34188034,
+        "v": 0.04950495,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 15,
+        "xy": [
+          240,
+          597
+        ],
+        "u": 0.07692308,
+        "v": 0.2970297,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 16,
+        "xy": [
+          240,
+          697
+        ],
+        "u": 0.07692308,
+        "v": 0.35891089,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 17,
+        "xy": [
+          240,
+          877
+        ],
+        "u": 0.07692308,
+        "v": 0.47029703,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 18,
+        "xy": [
+          240,
+          977
+        ],
+        "u": 0.07692308,
+        "v": 0.53217822,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 19,
+        "xy": [
+          1640,
+          1637
+        ],
+        "u": 0.67521368,
+        "v": 0.94059406,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 20,
+        "xy": [
+          1740,
+          1637
+        ],
+        "u": 0.71794872,
+        "v": 0.94059406,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 21,
+        "xy": [
+          1840,
+          1637
+        ],
+        "u": 0.76068376,
+        "v": 0.94059406,
+        "kind": "land",
+        "large": false,
+        "room": 5
+      },
+      {
+        "id": 22,
+        "xy": [
+          1460,
+          197
+        ],
+        "u": 0.5982906,
+        "v": 0.04950495,
+        "kind": "water",
+        "large": false,
+        "room": 0
+      },
+      {
+        "id": 23,
+        "xy": [
+          1360,
+          197
+        ],
+        "u": 0.55555556,
+        "v": 0.04950495,
+        "kind": "water",
+        "large": false,
+        "room": 0
+      },
+      {
+        "id": 24,
+        "xy": [
+          1560,
+          197
+        ],
+        "u": 0.64102564,
+        "v": 0.04950495,
+        "kind": "water",
+        "large": false,
+        "room": 0
+      },
+      {
+        "id": 25,
+        "xy": [
+          1260,
+          197
+        ],
+        "u": 0.51282051,
+        "v": 0.04950495,
+        "kind": "water",
+        "large": false,
+        "room": 0
+      },
+      {
+        "id": 26,
+        "xy": [
+          640,
+          357
+        ],
+        "u": 0.24786325,
+        "v": 0.14851485,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      },
+      {
+        "id": 27,
+        "xy": [
+          2100,
+          1597
+        ],
+        "u": 0.87179487,
+        "v": 0.91584158,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      },
+      {
+        "id": 28,
+        "xy": [
+          2320,
+          1477
+        ],
+        "u": 0.96581197,
+        "v": 0.84158416,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      },
+      {
+        "id": 29,
+        "xy": [
+          140,
+          437
+        ],
+        "u": 0.03418803,
+        "v": 0.1980198,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      },
+      {
+        "id": 30,
+        "xy": [
+          360,
+          1557
+        ],
+        "u": 0.12820513,
+        "v": 0.89108911,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      },
+      {
+        "id": 31,
+        "xy": [
+          160,
+          777
+        ],
+        "u": 0.04273504,
+        "v": 0.40841584,
+        "kind": "land",
+        "large": true,
+        "room": 8
+      }
+    ],
+    "geometry_sha256": "5d108a9a3c5091f726342bf9ffe45451e98b7866673adf3186c519509960fc87"
+  },
+  "fingerprint": "2f376f5c0fd77749b0553fe28b35d8d0342249c7d985c61d929492b033778277",
+  "agent": {
+    "hidden": [
+      128,
+      128
+    ],
+    "lr": 0.0005,
+    "gamma": 0.98,
+    "batch": 64,
+    "tau": 0.01,
+    "replay_size": 50000,
+    "learn_start": 300,
+    "updates_per_step": 4,
+    "episode_updates": 200,
+    "eps_start": 0.9,
+    "eps_end": 0.22,
+    "eps_hold_episodes": 120,
+    "eps_decay_episodes": 800,
+    "explore_novel": true,
+    "explore_start_prob": 0.12,
+    "grad_clip": 10.0,
+    "n_step": 8
+  },
+  "fingerprint_body": {
+    "protocol": "1",
+    "map_id": "skull_tweak",
+    "map_revision": 1,
+    "mode": "test",
+    "hero": "silas",
+    "towers": [
+      "dart_monkey",
+      "boomerang",
+      "bomb_shooter",
+      "tack_shooter",
+      "ice_monkey",
+      "sniper_monkey",
+      "wizard_monkey",
+      "banana_farm",
+      "glue_gunner",
+      "desperado",
+      "monkey_sub",
+      "monkey_buccaneer",
+      "monkey_ace",
+      "heli_pilot",
+      "super_monkey",
+      "ninja_monkey",
+      "alchemist",
+      "druid",
+      "mermonkey",
+      "skywarden",
+      "spike_factory",
+      "monkey_village",
+      "engineer",
+      "bloonscrapper",
+      "beast_handler",
+      "mortar",
+      "dartling",
+      "silas"
+    ],
+    "slots": [
+      [
+        0.299145,
+        0.160891
+      ],
+      [
+        0.324786,
+        0.111386
+      ],
+      [
+        0.957265,
+        0.940594
+      ],
+      [
+        0.076923,
+        0.111386
+      ],
+      [
+        0.290598,
+        0.222772
+      ],
+      [
+        0.991453,
+        0.903465
+      ],
+      [
+        0.076923,
+        0.680693
+      ],
+      [
+        0.91453,
+        0.940594
+      ],
+      [
+        0.076923,
+        0.173267
+      ],
+      [
+        0.282051,
+        0.09901
+      ],
+      [
+        0.076923,
+        0.049505
+      ],
+      [
+        0.076923,
+        0.235149
+      ],
+      [
+        0.076923,
+        0.618812
+      ],
+      [
+        0.076923,
+        0.742574
+      ],
+      [
+        0.34188,
+        0.049505
+      ],
+      [
+        0.076923,
+        0.29703
+      ],
+      [
+        0.076923,
+        0.358911
+      ],
+      [
+        0.076923,
+        0.470297
+      ],
+      [
+        0.076923,
+        0.532178
+      ],
+      [
+        0.675214,
+        0.940594
+      ],
+      [
+        0.717949,
+        0.940594
+      ],
+      [
+        0.760684,
+        0.940594
+      ],
+      [
+        0.598291,
+        0.049505
+      ],
+      [
+        0.555556,
+        0.049505
+      ],
+      [
+        0.641026,
+        0.049505
+      ],
+      [
+        0.512821,
+        0.049505
+      ],
+      [
+        0.247863,
+        0.148515
+      ],
+      [
+        0.871795,
+        0.915842
+      ],
+      [
+        0.965812,
+        0.841584
+      ],
+      [
+        0.034188,
+        0.19802
+      ],
+      [
+        0.128205,
+        0.891089
+      ],
+      [
+        0.042735,
+        0.408416
+      ]
+    ],
+    "obs_dim": 392,
+    "obs_schema": "7+5T+T_target+9_threat+16*13",
+    "n_actions": 1038,
+    "hidden": [
+      128,
+      128
+    ],
+    "board_slots": 16,
+    "tower_feats": 13,
+    "preprocessing": "legacy-screen-normalized-v1",
+    "gamma": 0.98,
+    "n_step": 8,
+    "scoring": {
+      "round": 1.0,
+      "perfect_round": 1.1,
+      "win": 50.0,
+      "loss": -20.0,
+      "per_life_lost": -0.1,
+      "per_life_gained": 0.1,
+      "source": "btd6ai.scoring"
+    },
+    "monkey_knowledge": false
+  },
+  "spec_sha256": "19c2d39749a6a288cbf981e7802b4a3095733d0cfaddaf75d5ed647cb71591a4"
+}

@@ -1,0 +1,264 @@
+import os
+os.environ['OPENBLAS_NUM_THREADS']='1'
+import asyncio
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+import numpy as np
+from aiohttp.test_utils import TestServer, TestClient
+
+from central import api,operator,training
+from central.storage import Store,ROOT
+from central.packets import uid,sha,encode,Problem
+from client_example import example,pack
+
+ADMIN={'Authorization':'Bearer admin-fixture'}
+MID='skull_tweak'
+BASE='/api/v1'
+
+
+class ServerTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home=Path(self.temp.name)
+        self.store=await asyncio.to_thread(Store,self.home)
+        self.client=TestClient(TestServer(api.build(self.store,'admin-fixture',worker=False)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.trainer,self.headers=await self.join()
+        self.initial=self.store.current(MID)
+        self.model={**self.initial,'fingerprint':self.store.profiles[MID]['fingerprint']}
+        self.game=example(self.trainer,self.model)
+        self.gid=self.game['metadata.json']['game_id']
+
+    async def join(self):
+        device=uid()
+        token=self.store.provision('Test')
+        h={'Authorization':'Bearer '+token}
+        for route in ('register','connect'):
+            r=await self.client.post(BASE+'/trainers/'+route,json={'device_id':device,'trainer_name':'Same name',
+                'protocol_version':1},headers=h)
+            self.assertEqual(r.status,200,await r.text())
+        h['X-Session-ID']=(await r.json())['session_id']
+        return device,h
+
+    async def post(self,path,obj,h=None,status=200):
+        r=await self.client.post(path,json=obj,headers=h or self.headers)
+        self.assertEqual(r.status,status,await r.text())
+        return await r.json()
+
+    async def submit(self,game=None,h=None,code=201,legacy=False):
+        data=game if isinstance(game,bytes) else pack(game or self.game)
+        r=await self.client.post(BASE+('/sync/import' if legacy else '/games/upload'),data=io.BytesIO(data),
+            headers={**(h or self.headers),'X-Content-SHA256':sha(data),'Content-Type':'application/zip'})
+        self.assertEqual(r.status,code,await r.text())
+        return await r.json()
+
+    async def test_seed_manifest_download(self):
+        get=self.client.get
+        self.assertEqual((await get(BASE+'/health')).status,200)
+        self.assertEqual((await get('/admin/state',headers=self.headers)).status,403)
+        self.assertEqual((await get(BASE+'/maps/'+MID)).status,401)
+        profile=await (await get(BASE+'/maps/'+MID,headers=self.headers)).json()
+        self.assertEqual(len(profile['spec']['slots']),32)
+        reference=await (await get(profile['reference_url'],headers=self.headers)).read()
+        self.assertEqual(sha(reference),profile['geometry']['reference_sha256'])
+        r=await get(BASE+'/models/latest',params={'map_id':MID,'fingerprint':self.model['fingerprint']},headers=self.headers)
+        m=await r.json()
+        self.assertEqual(m['samples'],5788)
+        weights=await (await get(m['download_url'],headers=self.headers)).read()
+        self.assertEqual(sha(weights),'0185564b69e519ac3a461dad0f3bc0954ac50b7d5343e95efd3f758b1d1cfe49')
+        self.assertEqual(sha(await (await get(m['knowledge_url'],headers=self.headers)).read()),m['knowledge_sha256'])
+
+    async def test_200_steps_backup_restore(self):
+        await self.post(BASE+'/games/start',self.game['metadata.json'])
+        self.assertEqual((await self.submit())['state'],'queued')
+        self.assertTrue(await asyncio.to_thread(training.train_one,self.store))
+        m=self.store.current(MID)
+        self.assertEqual((m['version'],m['samples'],m['updates']),(2,5820,11200))
+        self.assertNotEqual(m['sha256'],self.model['sha256'])
+        before=json.loads(self.store.artifact(self.model,'knowledge'))
+        after=json.loads(self.store.artifact(m,'knowledge'))
+        self.assertEqual(after['games']['n'],before['games']['n']+1)
+        self.assertEqual(after['type_eff']['dart_monkey'][1],before['type_eff']['dart_monkey'][1]+1)
+        dest=await asyncio.to_thread(self.store.backup)
+        restored=Store(dest)
+        self.assertEqual(restored.current(MID),m)
+        self.assertFalse(training.train_one(restored))
+        await self.post('/admin/rollback',{'id':self.model['id']},ADMIN)
+        published=self.store.current(MID)
+        self.assertEqual(published['version'],3)
+        self.assertEqual(published['sha256'],self.model['sha256'])
+        self.assertEqual(published['replay_sha256'],m['replay_sha256'])
+
+    async def test_retry_conflict_and_inventory(self):
+        data=pack(self.game)
+        first=await self.submit(data)
+        self.assertEqual(first,await self.submit(data,code=200))
+        inv=await self.post(BASE+'/sync/inventory',{'games':[first]})
+        self.assertEqual(inv['known'],[first])
+        self.game['result.json']['rounds_done']=10
+        await self.submit(code=409)
+        session=await self.post(BASE+'/trainers/connect',dict(device_id=self.trainer,trainer_name='new',protocol_version=1))
+        await self.post(BASE+'/trainers/heartbeat',{},status=401)
+        self.headers['X-Session-ID']=session['session_id']
+        s=await self.client.get(BASE+'/games/'+self.gid+'/status',headers=self.headers)
+        self.assertEqual(await s.json(),first)
+
+    async def test_two_devices_and_replay_copy(self):
+        second,h=await self.join()
+        a,b=await asyncio.gather(self.submit(),self.submit(example(second,self.model,seed=41),h))
+        self.assertEqual([a['state'],b['state']],['queued','queued'])
+        self.assertEqual((await self.submit(example(second,self.model),h))['state'],'held')
+        with self.store.db(True) as db:
+            db.execute("UPDATE games SET state='training' WHERE state='queued'")
+        self.store.recover()
+        for _ in range(2):
+            self.assertTrue(await asyncio.to_thread(training.train_one,self.store,1))
+        self.assertEqual(self.store.current(MID)['samples'],5852)
+        self.assertFalse(training.train_one(self.store))
+
+    async def test_irregularities_and_trainer_block(self):
+        self.game['diagnostics.json']['ocr_failures']=6
+        self.assertEqual((await self.submit())['state'],'held')
+        self.assertFalse(training.train_one(self.store))
+        self.assertEqual(self.store.current(MID),self.initial)
+        await self.post('/admin/hold',dict(id=self.trainer,reason='Testing'),ADMIN)
+        self.assertEqual((await self.submit(example(self.trainer,self.model,seed=23)))['state'],'held')
+        decision=dict(id=self.gid,reason='Verified')
+        await self.post('/admin/release',decision,ADMIN,409)
+        await self.post('/admin/unhold',dict(id=self.trainer,reason='Verified'),ADMIN)
+        await self.post('/admin/release',decision,ADMIN)
+        await self.post('/admin/hold',dict(id=self.trainer,reason='Review'),ADMIN)
+        await self.post('/admin/reject',decision,ADMIN)
+        self.assertFalse(training.train_one(self.store))
+
+    async def test_bad_packets(self):
+        await self.submit(b'bad zip',code=422)
+        self.game['../other']=b'test'
+        await self.submit(code=422)
+        del self.game['../other']
+        self.game['metadata.json']['fingerprint']='wrong'
+        await self.submit(code=409)
+        self.game['metadata.json']['fingerprint']=self.model['fingerprint']
+        with np.load(io.BytesIO(self.game['replay.npz'])) as z:
+            vals=dict(z)
+        vals['s'][0,0]=np.nan
+        b=io.BytesIO()
+        np.savez(b,**vals)
+        self.game['replay.npz']=b.getvalue()
+        await self.submit(code=422)
+        self.assertFalse(training.train_one(self.store))
+
+    async def test_technical_failure(self):
+        self.game['result.json']['outcome']='technical_failure'
+        del self.game['replay.npz']
+        self.assertEqual((await self.submit())['state'],'archived')
+        self.assertFalse(training.train_one(self.store))
+
+    async def test_legacy_deduplication(self):
+        self.game['metadata.json']['legacy']=True
+        archive={'metadata.json':self.game['metadata.json'],'replay.npz':self.store.artifact(self.model,'replays')}
+        self.assertEqual((await self.submit(archive,legacy=True))['state'],'held')
+        self.store.review('release',self.gid,'Test identical history')
+        await asyncio.to_thread(training.train_one,self.store,1)
+        self.assertEqual(self.store.current(MID),self.initial)
+        self.assertEqual(operator.summary(self.store)['games'][0]['state'],'duplicate')
+
+    async def test_websocket_controls_and_kill(self):
+        ws=await self.client.ws_connect(BASE+'/live',headers=self.headers)
+        await ws.send_json(dict(type='heartbeat',data={'status':'playing','exploration':12}))
+        self.assertEqual((await ws.receive_json(timeout=3))['type'],'heartbeat')
+        await self.post('/admin/command',{'id':self.trainer,'action':'exploration','percent':101},ADMIN,422)
+        for action in ('exploration','skip_round','stop','sync','kill_switch'):
+            cid=(await self.post('/admin/command',{'id':self.trainer,'action':action,'percent':15},ADMIN))['command_id']
+            event=await ws.receive_json(timeout=3)
+            self.assertEqual(event['command']['command_id'],cid)
+            for st in ('received','applied','applied'):
+                await self.post(BASE+'/commands/'+cid+'/ack',{'status':st})
+        await ws.close()
+        await self.post(BASE+'/trainers/heartbeat',{'kill_latched':True})
+        await self.post('/admin/command',{'id':self.trainer,'action':'resume'},ADMIN,409)
+        await self.post('/admin/revoke',{'id':self.trainer},ADMIN)
+        await self.post(BASE+'/trainers/heartbeat',{},status=401)
+
+    async def test_discord_buttons_offline(self):
+        from central.discord_feed import controls,render
+        with self.store.db() as db:
+            t=db.execute('SELECT * FROM trainers').fetchone()
+        view=controls(self.store,{},t)
+        self.assertEqual([b.label for b in view.children],['Stop','Skip Round','Kill Switch','Sync with Server','Exploration'])
+        self.assertTrue(render(t,None).title)
+        view.stop()
+
+    async def test_map_isolation(self):
+        profiles=self.home/'profiles'
+        shutil.copytree(ROOT/'profiles',profiles)
+        new=profiles/'fixture_map'
+        shutil.copytree(profiles/MID,new)
+        cfg=json.loads((new/'profile.json').read_bytes())
+        cfg['spec']['map_id']='fixture_map'
+        cfg['spec_sha256']=sha(encode(cfg['spec']))
+        cfg['fingerprint_body']['map_id']='fixture_map'
+        cfg['fingerprint']=sha(encode(cfg['fingerprint_body']))
+        (new/'profile.json').write_bytes(encode(cfg))
+        await asyncio.to_thread(self.store.install,new)
+        initial=self.store.current('fixture_map')
+        self.game['metadata.json'].update(map_id='fixture_map',fingerprint=cfg['fingerprint'])
+        await self.submit(code=409)
+        self.game['metadata.json']['model_id']=initial['id']
+        await self.submit()
+        await asyncio.to_thread(training.train_one,self.store,1)
+        self.assertEqual(self.store.current('fixture_map')['version'],2)
+        self.assertEqual(self.store.current(MID),self.initial)
+
+    async def test_cursor_device_approval_and_revocation(self):
+        device=uid()
+        token=uid()+uid()
+        hello=dict(device_id=device,trainer_token=token,display_name='Test Cursor',protocol_version='1')
+        h={'Authorization':'Bearer '+token}
+        await self.post(BASE+'/trainers/register',hello,h,403)
+        state=await (await self.client.get('/admin/state',headers=ADMIN)).json()
+        self.assertEqual(state['requests'][0]['device_id'],device)
+        self.assertNotIn(token,str(state))
+        await self.post('/admin/approve',{'id':device},ADMIN)
+        await self.post(BASE+'/trainers/register',hello,h)
+        answer=await self.post(BASE+'/trainers/connect',dict(hello,map_id=MID,mode='test'),h)
+        self.assertEqual(answer['hero'],'silas')
+        sid=answer['session_id']
+        inv=await self.post(BASE+'/sync/inventory',dict(device_id=device,session_id=sid,maps=[{'map_id':MID}]),h)
+        self.assertEqual(inv['models'][0]['sha256'],self.model['sha256'])
+        bad=dict(device_id=device,session_id=uid(),state='ready')
+        await self.post(BASE+'/trainers/heartbeat',bad,h,401)
+        await self.post('/admin/revoke',dict(id=device),ADMIN)
+        await self.post(BASE+'/trainers/register',hello,h,401)
+
+    async def test_history_requires_review(self):
+        raw=self.game['replay.npz']
+        digest=sha(raw)
+        r=await self.client.post(BASE+'/sync/import',data=io.BytesIO(raw),headers={**self.headers,
+            'X-Kind':'legacy_replay','X-Map-Id':MID,'X-Sha256':digest})
+        self.assertEqual(r.status,200,await r.text())
+        self.assertFalse(training.train_one(self.store))
+        receipt=await self.post('/admin/historical',dict(map_id=MID,sha256=digest,reason='Confirmed same layout'),ADMIN)
+        self.assertEqual(receipt['state'],'held')
+        self.assertFalse(training.train_one(self.store))
+        await self.post('/admin/release',dict(id=receipt['game_id'],reason='Approved'),ADMIN)
+        self.assertTrue(await asyncio.to_thread(training.train_one,self.store,1))
+        self.assertEqual(self.store.current(MID)['samples'],5820)
+
+    async def test_checkpoint_damage_holds_game(self):
+        await self.submit()
+        p=self.store.folder(MID)/'models'/(self.model['id']+'.npz')
+        p.write_bytes(b'broken')
+        with self.assertLogs('learner',level='ERROR'):
+            await asyncio.to_thread(training.train_one,self.store,1)
+        self.assertEqual(self.store.current(MID),self.initial)
+        self.assertEqual(operator.summary(self.store)['held'][0]['game_id'],self.gid)
+        r=await self.client.get(BASE+'/models/'+self.model['id'],headers=self.headers)
+        self.assertEqual(r.status,503)

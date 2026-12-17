@@ -1,0 +1,3 @@
+*.json -text
+*.npz binary
+*.jpg binary
