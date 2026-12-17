@@ -84,7 +84,8 @@ def build(store,admin_token,worker=True,discord_config=None):
 
     @routes.get(API+'/health')
     async def health(r):
-        return JS({'ok':True,'protocol_version':1,'server_time':utc()})
+        now=utc()
+        return JS({'ok':True,'protocol_version':1,'time':now,'server_time':now})
 
     @routes.post(API+'/trainers/register')
     @routes.post(API+'/trainers/connect')
@@ -98,11 +99,12 @@ def build(store,admin_token,worker=True,discord_config=None):
         require(isinstance(name,str) and name.strip() and len(name)<=64 and name.isprintable(),'Invalid trainer name')
         require(str(data.get('protocol_version'))=='1','Protocol mismatch',409)
         connect=r.path.endswith('/connect')
-        answer={'protocol_version':1,'trainer_id':device,'maps':list(store.profiles),'server_time':utc()}
-        registration={k:data[k] for k in ('connection_date','client_version','resolution','map_id') if k in data}
+        answer={'protocol_version':1,'device_id':device,'trainer_id':device,'display_name':name.strip(),
+                'maps':list(store.profiles),'server_time':utc()}
+        registration={k:data[k] for k in ('connection_date','requested_at','client_version','resolution','map_id') if k in data}
         with store.db(True) as db:
             cred=db.execute('SELECT * FROM credentials WHERE hash=?',(key,)).fetchone()
-            require(cred['owner'] in (None,device),'Token already bound to another device',403)
+            require(cred['owner'] in (None,device),'Token already bound to another device',409)
             existing=db.execute('SELECT hash FROM credentials WHERE owner=?',(device,)).fetchone()
             require(not existing or existing['hash']==key,'Device already registered with a different token',409)
             db.execute('UPDATE credentials SET owner=? WHERE hash=?',(device,key))
@@ -190,10 +192,10 @@ def build(store,admin_token,worker=True,discord_config=None):
         data=await body(r)
         return JS(operator.acknowledge(store,*auth(r,body_data=data),r.match_info['cid'],data))
 
-    def profile(data):
+    def profile(data, mismatch=409):
         mid=data.get('map_id')
         require(isinstance(mid,str) and mid in store.profiles,'Map not provisioned',404)
-        require(data.get('fingerprint')==store.profiles[mid]['fingerprint'],'Training profile mismatch',409)
+        require(data.get('fingerprint')==store.profiles[mid]['fingerprint'],'Training profile mismatch',mismatch)
         return mid
 
     @routes.get(API+'/maps/{mid}')
@@ -209,7 +211,7 @@ def build(store,admin_token,worker=True,discord_config=None):
                    'revision':cfg['fingerprint_body']['map_revision'],
                    'reference_screen':geo['canonical']['frame'],'field':{'left':x,'top':y,'width':x1-x,'height':y1-y},
                    'reference_url':API+'/maps/'+mid+'/reference'})
-        return web.Response(body=payload,content_type='application/json',headers={'X-Sha256':sha(payload)})
+        return web.Response(body=payload,content_type='application/json',headers={'X-Sha256':sha(payload),'X-Revision':str(cfg['fingerprint_body']['map_revision'])})
 
     @routes.get(API+'/maps/{mid}/reference')
     async def reference(r):
@@ -217,15 +219,16 @@ def build(store,admin_token,worker=True,discord_config=None):
         path=store.folder(r.match_info['mid'])/'geometry/reference.jpg'
         return web.Response(body=path.read_bytes(),content_type='image/jpeg')
 
-    @routes.get(API+'/models/latest')
+    @routes.get(API+'/models/manifest')
     async def latest(r):
         auth(r)
-        mid=profile(r.query)
+        mid=profile(r.query,404)
         model=store.current(mid)
         url=API+'/models/'+model['id']
         return JS({**model,'model_id':model['id'],'download_url':url,'knowledge_url':url+'/knowledge',
             **store.profiles[mid]['fingerprint_body'],'spec':store.profiles[mid]['spec'],'fingerprint':store.profiles[mid]['fingerprint']})
 
+    @routes.get(API+'/models/latest')
     @routes.get(API+'/models/{vid}')
     @routes.get(API+'/models/{vid}/knowledge')
     @routes.get(API+'/knowledge/latest')
@@ -233,12 +236,14 @@ def build(store,admin_token,worker=True,discord_config=None):
         _,session=auth(r)
         with store.db() as db:
             pinned=db.execute('SELECT * FROM sessions WHERE cursor=1 AND id=?',(session,)).fetchone()
+        mid=profile(r.query,404)
         if 'vid' in r.match_info:
             m=store.model(r.match_info['vid'])
-        elif pinned and pinned['pinned'] and pinned['map_id']==r.query.get('map_id'):
+            require(m['map_id']==mid,'Model belongs to another profile',404)
+        elif pinned and pinned['pinned'] and pinned['map_id']==mid:
             m=store.model(pinned['pinned'])
         else:
-            m=store.current(profile(r.query))
+            m=store.current(mid)
         is_model='knowledge' not in r.path
         data=await asyncio.to_thread(store.artifact,m,'models' if is_model else 'knowledge')
         return web.Response(body=data,content_type='application/octet-stream' if is_model else 'application/json',
@@ -251,7 +256,7 @@ def build(store,admin_token,worker=True,discord_config=None):
         device,session=auth(r,body_data=data)
         if 'maps' in data:
             return JS(enrollment.cursor_inventory(store,device,session,data))
-        ans={'missing_games':[],'missing_legacy':[],'conflicts':[],'known':[]}
+        ans={'missing_games':[],'missing_legacy':[],'conflicts':[],'known':[],'already_stored':[]}
         with store.db() as db:
             for group in ('games','legacy'):
                 items=data.get(group,[])
@@ -270,7 +275,11 @@ def build(store,admin_token,worker=True,discord_config=None):
                     elif row['trainer_id']!=device or row['sha256']!=item['sha256'] or row['map_id']!=item['map_id']:
                         ans['conflicts'].append(key)
                     else:
-                        ans['known'].append(store.receipt(row))
+                        store.verify_game(row)
+                        receipt=store.receipt(row)
+                        ans['known'].append(receipt)
+                        if group=='games':
+                            ans['already_stored'].append(receipt)
         return JS(ans)
 
     @routes.post(API+'/games/start')
@@ -305,9 +314,6 @@ def build(store,admin_token,worker=True,discord_config=None):
                                     r.headers.get('X-Map-Id'),r.headers['X-Kind'],data))
                 answer,code=await asyncio.to_thread(store.ingest,data,device,r.path.endswith('/import'),
                                                      r.headers.get('X-Game-Id'),r.headers.get('X-Map-Id'))
-                if 'X-Sha256' in r.headers:
-                    review=answer['state'] if answer['state'] in ('held','rejected','archived') else 'accepted'
-                    answer.update(review_state=review,training=answer['state'],duplicate=code==200,stored=True)
             except Problem as exc:
                 with store.db(True) as db:
                     audit(db,device,sha(data)[:16],'invalid packet',str(exc))
@@ -322,6 +328,7 @@ def build(store,admin_token,worker=True,discord_config=None):
             row=db.execute('SELECT * FROM games WHERE game_id=? AND trainer_id=?',
                            (identifier(r.match_info['gid']),device)).fetchone()
         require(row,'Unknown game',404)
+        store.verify_game(row)
         return JS(store.receipt(row))
 
     @routes.get('/admin/state')

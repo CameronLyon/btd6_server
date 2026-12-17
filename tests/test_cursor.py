@@ -61,3 +61,16 @@ class CursorArchiveTest(unittest.TestCase):
             agent=DQNAgent(392,1038,cfg['agent'],np.random.default_rng())
             agent.load(str(store.folder(mid)/'models'/(final['id']+'.npz')))
             self.assertTrue(np.isfinite(agent.q_values(np.zeros(392))).all())
+            g=example(t,{**final,'fingerprint':fp},seed=99)
+            meta=g['metadata.json']
+            meta.update(map_revision=1,trainer_id=t)
+            with np.load(io.BytesIO(g['replay.npz'])) as arr:
+                arrays=dict(arr)
+            actions=[{'i':j,'action':int(a)} for j,a in enumerate(arrays['a'])]
+            blob,_=build_zip(meta,actions,[],[],[],knowledge_delta({}, {}, []),g['result.json'],
+                             {'flags':['low_ocr_confidence']},arrays)
+            held,_=store.ingest(blob,t)
+            self.assertEqual(held['review_state'],'held')
+            self.assertEqual(held['training'],'not_promised')
+            self.assertIn('low_ocr_confidence',held['reason'])
+            self.assertFalse(train_one(store,steps=1))

@@ -200,11 +200,22 @@ class Store:
         require(sha(data)==m[col], 'Stored artifact checksum failed',503)
         return data
 
+    def verify_game(self,row):
+        ref=self.folder(row['map_id'])/'games'/(row['game_id']+'.zip')
+        require(ref.is_file() and sha(ref.read_bytes())==row['sha256'],'Archive needs recovery',503)
+
     @staticmethod
-    def receipt(row):
+    def receipt(row, *, duplicate=False, newly_queued=False):
+        state=row['state']
+        review={'held':'held','rejected':'rejected','archived':'rejected'}.get(state,'accepted')
+        reason='; '.join(json.loads(row['evidence']))
+        if state=='archived':
+            reason=reason or 'Non-gameplay outcome archived without training'
+        elif state=='duplicate':
+            reason=reason or 'Replay transitions already known'
         return {**{k:row[k] for k in ['game_id','sha256','map_id','state','published']},'durable':True,
-                'stored':True,'review_state':row['state'] if row['state'] in ('held','rejected','archived') else 'accepted',
-                'training':row['state']}
+                'stored':True,'duplicate':duplicate,'review_state':review,
+                'training':'queued' if newly_queued and state=='queued' else 'not_promised','reason':reason}
 
     def ingest(self,data,trainer,importing=False,expected_game=None,expected_map=None):
         digest=sha(data)
@@ -224,7 +235,7 @@ class Store:
             if old:
                 require(old['trainer_id']==trainer and old['sha256']==digest,'Conflicting game ID',409)
                 require(ref.exists() and sha(ref.read_bytes())==digest,'Archive needs recovery',503)
-                return self.receipt(old),200
+                return self.receipt(old,duplicate=True),200
             if not p['legacy']:
                 source=db.execute('SELECT sha256 FROM models WHERE map_id=? AND id=?',(mid,vid)).fetchone()
                 require(source and (not m.get('model_sha256') or source['sha256']==m['model_sha256']),
@@ -246,7 +257,7 @@ class Store:
                         result['outcome'],result['rounds_done'],result['total_reward'],samples,utc(),
                         None,json.dumps(p['diag'])[:2500],int(p['legacy'])))
             audit(db,trainer,gid,state,', '.join(flags))
-            return self.receipt(db.execute('SELECT * FROM games WHERE game_id=?',(gid,)).fetchone()),201
+            return self.receipt(db.execute('SELECT * FROM games WHERE game_id=?',(gid,)).fetchone(),newly_queued=True),201
 
     def recover(self):
         with self.db(True) as db:

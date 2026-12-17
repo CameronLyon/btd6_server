@@ -11,13 +11,18 @@ def request_approval(store,token,data):
     require(len(token)>=32 and token==data.get('trainer_token'),'Unknown credential',401)
     key=sha(token.encode())
     with store.db(True) as db:
-        existing=db.execute('SELECT revoked FROM credentials WHERE hash=?',(key,)).fetchone()
+        existing=db.execute('SELECT revoked,owner FROM credentials WHERE hash=?',(key,)).fetchone()
         if existing:
+            require(existing['owner'] in (None,device),'Token already bound to another device',409)
             return
         require(not db.execute('SELECT 1 FROM credentials WHERE owner=?',(device,)).fetchone(),
-                'Device already has a different credential',403)
-        require(db.execute('SELECT count(*) FROM applicants').fetchone()[0]<100,'Too many requests',429)
-        db.execute('INSERT OR IGNORE INTO applicants VALUES(?,?,?,?)',(device,name,key,utc()))
+                'Device already has a different credential',409)
+        applicant=db.execute('SELECT device_id,hash FROM applicants WHERE device_id=? OR hash=?',(device,key)).fetchone()
+        if applicant:
+            require(applicant['device_id']==device and applicant['hash']==key,'Pending registration token mismatch',409)
+        else:
+            require(db.execute('SELECT count(*) FROM applicants').fetchone()[0]<100,'Too many requests',429)
+            db.execute('INSERT INTO applicants VALUES(?,?,?,?)',(device,name,key,utc()))
     require(False,'Waiting for host approval. Approve in Trainers, then restart the trainer.',403)
 
 
@@ -51,9 +56,10 @@ def cursor_inventory(store,device,session,data):
                 old=db.execute('SELECT * FROM games WHERE game_id=?',(gid,)).fetchone()
                 if old and (old['map_id']!=mid or old['trainer_id']!=device or old['sha256']!=g.get('sha256')):
                     conflicts.append(gid)
-                elif not old or not g.get('uploaded'):
+                elif not old:
                     upload.append(dict(kind='game',game_id=gid,map_id=mid))
                 else:
+                    store.verify_game(old)
                     known.append(store.receipt(old))
             for kind in ('replay','knowledge'):
                 legacy=entry.get('legacy') or {}
@@ -68,10 +74,10 @@ def cursor_inventory(store,device,session,data):
                     upload.append(dict(kind='legacy_'+kind,map_id=mid,run=path[1],unknown_ancestry=True))
         m=dict(db.execute('SELECT models.* FROM models JOIN maps ON maps.current=models.id WHERE maps.id=?',(active,)).fetchone())
         db.execute('UPDATE sessions SET pinned=? WHERE id=?',(m['id'],session))
-    return dict(upload=upload,conflicts=conflicts,known=known,
+    return dict(upload=upload,conflicts=conflicts,known=known,already_stored=known,
         models=[dict(map_id=active,model_id=m['id'],version=m['version'],sha256=m['sha256'],
                      fingerprint=store.profiles[active]['fingerprint'],schema='btd6ai-npz-1')],
-        knowledge=[dict(map_id=active,sha256=m['knowledge_sha256'])],geometry=[dict(map_id=active)])
+        knowledge=[dict(map_id=active,sha256=m['knowledge_sha256'],fingerprint=store.profiles[active]['fingerprint'])],geometry=[dict(map_id=active)])
 
 
 def historical_file(store,device,mid,kind,data):
@@ -88,7 +94,7 @@ def historical_file(store,device,mid,kind,data):
             write(dest/(digest+('.npz' if kind=='replay' else '.json')),data)
             db.execute('INSERT INTO history_files VALUES(?,?,?,?,?)',(mid,kind,digest,device,utc()))
             audit(db,device,mid,'historical file held',kind+' '+digest)
-    return dict(sha256=digest,stored=True,durable=True,review_state='held',training='excluded')
+    return dict(sha256=digest,stored=True,durable=True,review_state='held',training='not_promised',reason='Historical file requires provenance review')
 
 def queue_history(store,mid,digest,reason):
     """Convert an operator-verified historical buffer into a held, deduplicated import."""

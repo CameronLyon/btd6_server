@@ -72,7 +72,7 @@ def heartbeat(store,trainer,session,data):
         require(db.execute('UPDATE trainers SET seen=?,status=?,connected=1 WHERE id=? AND session=?',
              (time.time(),json.dumps(status),trainer,session)).rowcount,'Stale session',401)
     commands=pending(store,trainer,session)
-    return {'commands':commands,'pending_commands':commands,'server_time':utc()}
+    return {'ok':True,'commands':commands,'pending_commands':commands,'server_time':utc()}
 
 
 def pending(store,trainer,session):
@@ -86,7 +86,8 @@ def pending(store,trainer,session):
 
 def acknowledge(store,trainer,session,cid,data):
     status=data.get('status',data.get('result'))
-    if status=='timed_out':
+    timed_out=status=='timed_out'
+    if timed_out:
         status='failed'
     require(status in ('received','applied','rejected','failed'),'Bad acknowledgement')
     with store.db(True) as db:
@@ -95,7 +96,7 @@ def acknowledge(store,trainer,session,cid,data):
         require(row,'Unknown command',404)
         if row['status']==status:
             return {'status':status}
-        require(row['expires_at']>utc() and row['status'] in ('pending','received'),'Expired or final command',409)
+        require((timed_out or row['expires_at']>utc()) and row['status'] in ('pending','received'),'Expired or final command',409)
         db.execute('UPDATE commands SET status=?,reason=? WHERE command_id=?',(status,str(data.get('reason',''))[:220],cid))
         audit(db,trainer,cid,status)
     return {'status':status}

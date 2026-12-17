@@ -61,19 +61,30 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_seed_manifest_download(self):
         get=self.client.get
-        self.assertEqual((await get(BASE+'/health')).status,200)
+        health=await (await get(BASE+'/health')).json()
+        self.assertTrue(health['ok'])
+        self.assertEqual(health['time'],health['server_time'])
         self.assertEqual((await get('/admin/state',headers=self.headers)).status,403)
         self.assertEqual((await get(BASE+'/maps/'+MID)).status,401)
-        profile=await (await get(BASE+'/maps/'+MID,headers=self.headers)).json()
+        geo=await get(BASE+'/maps/'+MID,params={'fingerprint':''},headers=self.headers)
+        self.assertEqual(geo.headers['X-Revision'],'1')
+        self.assertEqual(sha(await geo.read()),geo.headers['X-Sha256'])
+        profile=await geo.json()
         self.assertEqual(len(profile['spec']['slots']),32)
         reference=await (await get(profile['reference_url'],headers=self.headers)).read()
         self.assertEqual(sha(reference),profile['geometry']['reference_sha256'])
-        r=await get(BASE+'/models/latest',params={'map_id':MID,'fingerprint':self.model['fingerprint']},headers=self.headers)
+        query={'map_id':MID,'fingerprint':self.model['fingerprint']}
+        r=await get(BASE+'/models/manifest',params=query,headers=self.headers)
         m=await r.json()
         self.assertEqual(m['samples'],5788)
-        weights=await (await get(m['download_url'],headers=self.headers)).read()
+        weights=await (await get(m['download_url'],params=query,headers=self.headers)).read()
+        latest=await get(BASE+'/models/latest',params=query,headers=self.headers)
+        self.assertEqual(await latest.read(),weights)
+        for path in ('/models/latest','/models/'+m['id'],'/knowledge/latest','/models/'+m['id']+'/knowledge'):
+            bad=await get(BASE+path,params={**query,'fingerprint':'wrong'},headers=self.headers)
+            self.assertEqual(bad.status,404)
         self.assertEqual(sha(weights),'0185564b69e519ac3a461dad0f3bc0954ac50b7d5343e95efd3f758b1d1cfe49')
-        self.assertEqual(sha(await (await get(m['knowledge_url'],headers=self.headers)).read()),m['knowledge_sha256'])
+        self.assertEqual(sha(await (await get(m['knowledge_url'],params=query,headers=self.headers)).read()),m['knowledge_sha256'])
 
     async def test_200_steps_backup_restore(self):
         await self.post(BASE+'/games/start',self.game['metadata.json'])
@@ -99,16 +110,21 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def test_retry_conflict_and_inventory(self):
         data=pack(self.game)
         first=await self.submit(data)
-        self.assertEqual(first,await self.submit(data,code=200))
+        retry=await self.submit(data,code=200)
+        self.assertTrue(retry['duplicate'])
+        self.assertEqual(retry['training'],'not_promised')
+        self.assertEqual(first['training'],'queued')
+        self.assertEqual(first['sha256'],retry['sha256'])
         inv=await self.post(BASE+'/sync/inventory',{'games':[first]})
-        self.assertEqual(inv['known'],[first])
+        self.assertEqual(inv['known'][0]['game_id'],first['game_id'])
+        self.assertEqual(inv['already_stored'],inv['known'])
         self.game['result.json']['rounds_done']=10
         await self.submit(code=409)
         session=await self.post(BASE+'/trainers/connect',dict(device_id=self.trainer,trainer_name='new',protocol_version=1))
         await self.post(BASE+'/trainers/heartbeat',{},status=401)
         self.headers['X-Session-ID']=session['session_id']
         s=await self.client.get(BASE+'/games/'+self.gid+'/status',headers=self.headers)
-        self.assertEqual(await s.json(),first)
+        self.assertEqual(await s.json(),inv['known'][0])
 
     async def test_two_devices_and_replay_copy(self):
         second,h=await self.join()
@@ -158,7 +174,10 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def test_technical_failure(self):
         self.game['result.json']['outcome']='technical_failure'
         del self.game['replay.npz']
-        self.assertEqual((await self.submit())['state'],'archived')
+        receipt=await self.submit()
+        self.assertEqual(receipt['state'],'archived')
+        self.assertEqual(receipt['review_state'],'rejected')
+        self.assertEqual(receipt['training'],'not_promised')
         self.assertFalse(training.train_one(self.store))
 
     async def test_legacy_deduplication(self):
@@ -223,16 +242,31 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         hello=dict(device_id=device,trainer_token=token,display_name='Test Cursor',protocol_version='1')
         h={'Authorization':'Bearer '+token}
         await self.post(BASE+'/trainers/register',hello,h,403)
+        await self.post(BASE+'/trainers/register',hello,h,403)
+        wrong=uid()+uid()
+        await self.post(BASE+'/trainers/register',dict(hello,trainer_token=wrong),{'Authorization':'Bearer '+wrong},409)
         state=await (await self.client.get('/admin/state',headers=ADMIN)).json()
         self.assertEqual(state['requests'][0]['device_id'],device)
         self.assertNotIn(token,str(state))
         await self.post('/admin/approve',{'id':device},ADMIN)
-        await self.post(BASE+'/trainers/register',hello,h)
+        reg=await self.post(BASE+'/trainers/register',hello,h)
+        self.assertEqual((reg['device_id'],reg['display_name']),(device,'Test Cursor'))
+        await self.post(BASE+'/trainers/register',dict(hello,trainer_token=wrong),{'Authorization':'Bearer '+wrong},409)
         answer=await self.post(BASE+'/trainers/connect',dict(hello,map_id=MID,mode='test'),h)
         self.assertEqual(answer['hero'],'silas')
         sid=answer['session_id']
         inv=await self.post(BASE+'/sync/inventory',dict(device_id=device,session_id=sid,maps=[{'map_id':MID}]),h)
         self.assertEqual(inv['models'][0]['sha256'],self.model['sha256'])
+        game=example(device,self.model,seed=71)
+        first=await self.submit(game,h)
+        inv=await self.post(BASE+'/sync/inventory',dict(device_id=device,session_id=sid,maps=[{'map_id':MID,
+            'games':[{'game_id':first['game_id'],'sha256':first['sha256'],'uploaded':False}]}]),h)
+        self.assertEqual(inv['upload'],[])
+        self.assertEqual(inv['already_stored'][0]['sha256'],first['sha256'])
+        self.assertEqual(inv['already_stored'][0]['training'],'not_promised')
+        self.assertTrue((await self.post(BASE+'/trainers/heartbeat',dict(device_id=device,session_id=sid),h))['ok'])
+        wrongfp=await self.client.get(BASE+'/knowledge/latest',params={'map_id':MID,'fingerprint':'wrong'},headers=h)
+        self.assertEqual(wrongfp.status,404)
         bad=dict(device_id=device,session_id=uid(),state='ready')
         await self.post(BASE+'/trainers/heartbeat',bad,h,401)
         await self.post('/admin/revoke',dict(id=device),ADMIN)
@@ -260,5 +294,5 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(training.train_one,self.store,1)
         self.assertEqual(self.store.current(MID),self.initial)
         self.assertEqual(operator.summary(self.store)['held'][0]['game_id'],self.gid)
-        r=await self.client.get(BASE+'/models/'+self.model['id'],headers=self.headers)
+        r=await self.client.get(BASE+'/models/'+self.model['id'],params={'map_id':MID,'fingerprint':self.model['fingerprint']},headers=self.headers)
         self.assertEqual(r.status,503)

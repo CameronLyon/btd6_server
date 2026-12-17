@@ -241,8 +241,10 @@ def _parse(data, profiles, trainer, importing):
         if v >= {'ocr_failures':6,'invalid_money_reads':3,'placement_failures':12,'repeated_frames':60}[k]:
             flags.append(f'{k} = {v}')
     if cursor:
-        for key in ('invalid_action','impossible_balance','watchdog','repeated_observation_hash'):
-            if key in diag.get('flags',[]):
+        client_flags=diag.get('flags',[])
+        require(isinstance(client_flags,list) and all(isinstance(flag,str) for flag in client_flags),'Invalid diagnostic flags')
+        for key in ('invalid_action','impossible_balance','watchdog','repeated_observation_hash','low_ocr_confidence'):
+            if key in client_flags:
                 flags.append(key)
         if diag.get('ocr_low_readings',0)>=6:
             flags.append('Repeated low confidence OCR')

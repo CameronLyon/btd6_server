@@ -68,8 +68,8 @@ def main():
     headers['X-Session-ID']=request('/trainers/connect',hello)['session_id']
     profile=request('/maps/skull_tweak')
     query='?map_id=skull_tweak&fingerprint='+profile['fingerprint']
-    model=request('/models/latest'+query)
-    weights=request('/models/'+model['id'])
+    model=request('/models/manifest'+query)
+    weights=request('/models/'+model['id']+query)
     assert digest(weights)==model['sha256']
     game=example(device,model)
     request('/games/start',game['metadata.json'])
