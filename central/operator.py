@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from .packets import encode, identifier, number, require, uid, utc
 from .storage import audit
 
-ACTIONS={'stop','resume','skip_round','kill_switch','sync','exploration'}
+ACTIONS={'stop','resume','skip_round','kill_switch','clear_kill','sync','exploration'}
 ALLOWED={'status','game_id','map_id','model_id','round','lives','money','exploration','pending_uploads',
          'task','error','kill_latched','calibration','reward','elapsed','tower_count','paused','sync_state',
          'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots'}
@@ -16,9 +16,22 @@ def online(t):
     return bool(t['connected'] and time.time()-t['seen']<=18)
 
 
+def locked(status):
+    return bool(status.get('kill_latched') or status.get('status')=='killed')
+
+
+def can_skip_round(status):
+    game=status.get('game_id')
+    return (isinstance(game,str) and bool(game.strip()) and
+            status.get('status') in ('playing','running','waiting') and
+            not status.get('paused') and not locked(status))
+
+
 def public_trainer(t):
-    return dict(id=t['id'],name=t['name'],seen=t['seen'],online=online(t),held=bool(t['held']),
-                status=json.loads(t['status']))
+    status=json.loads(t['status'])
+    connected=online(t)
+    return dict(id=t['id'],name=t['name'],seen=t['seen'],online=connected,held=bool(t['held']),
+                status=status,can_skip_round=connected and can_skip_round(status))
 
 
 def send(store,target,action,operator,percent=None,expected=None):
@@ -33,12 +46,14 @@ def send(store,target,action,operator,percent=None,expected=None):
         require(expected is None or t['session']==expected,'Session changed. Refresh first.',409)
         status=json.loads(t['status'])
         if action in ('resume','stop','skip_round'):
-            require(not status.get('kill_latched') and status.get('status')!='killed','Local reset required',409)
+            require(not locked(status),'Clear kill switch first',409)
         if action=='resume':
             require(status.get('paused') or status.get('status')=='paused','Trainer is not paused',409)
         if action=='skip_round':
-            require(status.get('status') in ('playing','running','waiting','ready') and not status.get('paused'),
-                    'Trainer is not playing',409)
+            require(can_skip_round(status),'Trainer is not playing',409)
+            params['game_id']=status['game_id']
+        if action=='clear_kill':
+            require(locked(status),'Kill switch is not latched',409)
         now=datetime.now(timezone.utc)
         expiry=(now+timedelta(seconds=15)).strftime('%Y-%m-%dT%H:%M:%SZ')
         if action=='kill_switch':
@@ -72,6 +87,10 @@ def heartbeat(store,trainer,session,data):
     with store.db(True) as db:
         require(db.execute('UPDATE trainers SET seen=?,status=?,connected=1 WHERE id=? AND session=?',
              (time.time(),json.dumps(status),trainer,session)).rowcount,'Stale session',401)
+        # Cancel undelivered skip requests if the game ended, changed, or became held.
+        for row in db.execute("SELECT command_id,params FROM commands WHERE trainer_id=? AND session_id=? AND action='skip_round' AND status='pending'",(trainer,session)).fetchall():
+            if not can_skip_round(status) or json.loads(row['params']).get('game_id')!=status.get('game_id'):
+                db.execute("UPDATE commands SET status='expired',reason='Game no longer eligible' WHERE command_id=?",(row['command_id'],))
     commands=pending(store,trainer,session)
     from .sweeps import assignments,current_revision
     with store.db() as db:
@@ -83,11 +102,17 @@ def heartbeat(store,trainer,session,data):
 
 def pending(store,trainer,session):
     with store.db() as db:
+        t=db.execute('SELECT status FROM trainers WHERE id=? AND session=?',(trainer,session)).fetchone()
+        if not t:
+            return []
+        status=json.loads(t['status'])
         rows=db.execute("""SELECT commands.* FROM commands JOIN trainers ON trainers.id=commands.trainer_id
             WHERE trainer_id=? AND session_id=? AND trainers.session=session_id
             AND commands.status='pending' AND expires_at>? ORDER BY issued_at""",(trainer,session,utc()))
         return [{**dict(r),'id':r['command_id'],'device_id':trainer,'action':'kill' if r['action']=='kill_switch' else r['action'],
-                 'params':json.loads(r['params'])} for r in rows]
+                 'params':json.loads(r['params'])} for r in rows
+                if r['action']!='skip_round' or (can_skip_round(status) and
+                   json.loads(r['params']).get('game_id')==status.get('game_id'))]
 
 
 def acknowledge(store,trainer,session,cid,data):

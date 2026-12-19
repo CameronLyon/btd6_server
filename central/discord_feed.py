@@ -65,8 +65,9 @@ def controls(store,config,t):
         button.callback=click
         view.add_item(button)
     add('resume' if paused else 'stop','Resume' if paused else 'Stop',discord.ButtonStyle.primary,locked)
-    add('skip_round','Skip Round',discord.ButtonStyle.secondary,locked or paused)
-    add('kill_switch','Kill Switch',discord.ButtonStyle.danger)
+    add('skip_round','Skip Round',discord.ButtonStyle.secondary,not p['can_skip_round'])
+    add('clear_kill' if locked else 'kill_switch','Kill Switch Off' if locked else 'Kill Switch',
+        discord.ButtonStyle.secondary if locked else discord.ButtonStyle.danger)
     add('sync','Sync with Server',discord.ButtonStyle.secondary)
     add('exploration','Exploration',discord.ButtonStyle.secondary)
     return view

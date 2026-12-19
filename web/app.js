@@ -84,8 +84,8 @@ function trainer(t){
  '<div class="detail">'+row('Round',fmt(s.round))+row('Money','$'+fmt(s.money))+row('Lives',fmt(s.lives))+row('Exploration',fmt(s.exploration)+'%')+
  row('Uploads',fmt(s.pending_uploads))+row('Model',short(s.model_id))+'</div><p>'+h(s.task||'Waiting for telemetry')+'</p>'+
  (t.online?'':'<p>Remote stop unavailable. Use F10 on the device.</p>')+
- '<div class="actions">'+btn(paused?'resume':'stop',paused?'Resume':'Stop',t.id,'',!t.online||lock)+btn('skip_round','Skip Round',t.id,'',!t.online||paused||lock)+
- btn('kill_switch','Kill Switch',t.id,'red',!t.online)+btn('sync','Sync with Server',t.id,'',!t.online)+btn('exploration','Exploration',t.id,'',!t.online)+'</div>'+
+ '<div class="actions">'+btn(paused?'resume':'stop',paused?'Resume':'Stop',t.id,'',!t.online||lock)+btn('skip_round','Skip Round',t.id,'',!t.can_skip_round)+
+ btn(lock?'clear_kill':'kill_switch',lock?'Kill Switch Off':'Kill Switch',t.id,lock?'':'red',!t.online)+btn('sync','Sync with Server',t.id,'',!t.online)+btn('exploration','Exploration',t.id,'',!t.online)+'</div>'+
  (command?'<p>Last request · '+pretty(command.action)+' · '+h(command.status)+' '+h(command.reason)+'</p>':'')+
  '<div class="actions">'+btn(t.held?'unhold':'hold',t.held?'Unhold data':'Hold new data',t.id)+btn('revoke','Revoke token',t.id,'red')+'</div></article>';
 }
@@ -259,6 +259,7 @@ document.addEventListener('click',async e=>{
  if(['backup','rollback','revoke'].includes(act)){
  ask({rollback:'Restore checkpoint',backup:'Back up all maps',revoke:'Revoke trainer token'}[act],
  {rollback:'Publish the selected weights as the newest version?',backup:'Copy the database and all archived files to the server backup directory?',revoke:'Disconnect this trainer and invalidate its credential?'}[act],null,()=>submit(act,{id}));return}
+ if(act==='clear_kill'){ask('Kill Switch Off','Request that the trainer clear its kill latch. Automation stays paused until you press Resume.',null,()=>submit('command',{id,action:act}));return}
  if(act==='exploration'){ask('Exploration','Enter a percentage from 0 through 100.','Percent',v=>submit('command',{id,action:act,percent:Number(v)}));return}
  try{await submit('command',{id,action:act});refresh()}catch(err){notify(err.message)}
 });

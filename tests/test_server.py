@@ -191,7 +191,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_websocket_controls_and_kill(self):
         ws=await self.client.ws_connect(BASE+'/live',headers=self.headers)
-        await ws.send_json(dict(type='heartbeat',data={'status':'playing','exploration':12}))
+        await ws.send_json(dict(type='heartbeat',data={'status':'playing','game_id':self.gid,'exploration':12}))
         self.assertEqual((await ws.receive_json(timeout=3))['type'],'heartbeat')
         await self.post('/admin/command',{'id':self.trainer,'action':'exploration','percent':101},ADMIN,422)
         for action in ('exploration','skip_round','stop','sync','kill_switch'):
@@ -205,6 +205,74 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await self.post('/admin/command',{'id':self.trainer,'action':'resume'},ADMIN,409)
         await self.post('/admin/revoke',{'id':self.trainer},ADMIN)
         await self.post(BASE+'/trainers/heartbeat',{},status=401)
+
+    async def test_idle_controls_and_remote_clear(self):
+        from central.discord_feed import controls
+        async def heartbeat(**state):
+            return await self.post(BASE+'/trainers/heartbeat',{'state':'connected','game_id':None,**state})
+        async def command(action,expected=200,**extra):
+            return await self.post('/admin/command',{'id':self.trainer,'action':action,**extra},ADMIN,expected)
+        async def applied(action,**extra):
+            cid=(await command(action,**extra))['command_id']
+            events=(await self.post(BASE+'/trainers/heartbeat',current))['pending_commands']
+            self.assertEqual([e['id'] for e in events],[cid])
+            self.assertEqual(events[0]['action'],'kill' if action=='kill_switch' else action)
+            await self.post(BASE+'/commands/'+cid+'/ack',{'status':'applied'})
+        def buttons():
+            with self.store.db() as db:
+                t=db.execute('SELECT * FROM trainers WHERE id=?',(self.trainer,)).fetchone()
+            view=controls(self.store,{},t)
+            result={b.label:b.disabled for b in view.children}
+            view.stop()
+            return result
+        current={'state':'connected','game_id':None,'task':'connected, not playing','paused':False,'kill_latched':False}
+        await self.post(BASE+'/trainers/heartbeat',current)
+        self.assertEqual(buttons(),{'Stop':False,'Skip Round':True,'Kill Switch':False,'Sync with Server':False,'Exploration':False})
+        self.assertTrue(operator.summary(self.store)['trainers'][0]['online'])
+        self.assertFalse(operator.summary(self.store)['trainers'][0]['can_skip_round'])
+        await command('skip_round',409)
+        await command('clear_kill',409)
+        await applied('stop')
+        current['paused']=True
+        await self.post(BASE+'/trainers/heartbeat',current)
+        self.assertFalse(buttons()['Resume'])
+        await applied('resume')
+        current['paused']=False
+        await applied('sync')
+        await applied('exploration',percent=33)
+        await applied('kill_switch')
+        current.update(kill_latched=True,paused=True,task='kill latched')
+        await self.post(BASE+'/trainers/heartbeat',current)
+        self.assertEqual(buttons(),{'Resume':True,'Skip Round':True,'Kill Switch Off':False,'Sync with Server':False,'Exploration':False})
+        for action in ('resume','stop','skip_round'):
+            await command(action,409)
+        await applied('sync')
+        await applied('exploration',percent=42)
+        await applied('clear_kill')
+        # An ACK alone does not fake the trainer's actual latch state.
+        self.assertIn('Kill Switch Off',buttons())
+        current.update(kill_latched=False,paused=True,task='kill cleared')
+        await self.post(BASE+'/trainers/heartbeat',current)
+        self.assertFalse(buttons()['Resume'])
+        self.assertIn('Kill Switch',buttons())
+        await applied('resume')
+        current.update(game_id=self.gid,paused=False)
+        await self.post(BASE+'/trainers/heartbeat',current)
+        self.assertFalse(buttons()['Skip Round'])
+        self.assertTrue(operator.summary(self.store)['trainers'][0]['can_skip_round'])
+        cid=(await command('skip_round'))['command_id']
+        events=(await self.post(BASE+'/trainers/heartbeat',current))['pending_commands']
+        self.assertEqual(events[0]['params']['game_id'],self.gid)
+        current['game_id']=None
+        self.assertEqual((await self.post(BASE+'/trainers/heartbeat',current))['pending_commands'],[])
+        with self.store.db() as db:
+            self.assertEqual(db.execute('SELECT status FROM commands WHERE command_id=?',(cid,)).fetchone()[0],'expired')
+        # Even stale 'playing' status cannot enable Skip Round with no game ID.
+        await self.post(BASE+'/trainers/heartbeat',{'status':'playing','game_id':None})
+        await command('skip_round',409)
+        await self.post(BASE+'/trainers/disconnect',{})
+        self.assertTrue(all(buttons().values()))
+        await command('clear_kill',409)
 
     async def test_discord_buttons_offline(self):
         from central.discord_feed import controls,render
