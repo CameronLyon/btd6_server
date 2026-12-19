@@ -1,0 +1,160 @@
+import io
+import base64
+import tempfile
+import unittest
+from pathlib import Path
+import numpy as np
+from aiohttp.test_utils import TestClient, TestServer
+from central.storage import Store,validate_model,write
+from central import api, calibration, sweeps
+from central.packets import sha,uid
+from client_example import example,pack
+
+BASE='/api/v1'
+ADMIN={'Authorization':'Bearer test-admin'}
+MID='skull_tweak'
+
+class CalibrationTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.store=Store(self.root)
+        self.client=TestClient(TestServer(api.build(self.store,'test-admin',worker=False)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.device=uid()
+        self.h={'Authorization':'Bearer '+self.store.provision('calibrator')}
+        data=dict(device_id=self.device,trainer_name='calibrator',protocol_version=1)
+        await self.post(BASE+'/trainers/register',data)
+        self.h['X-Session-ID']=(await self.post(BASE+'/trainers/connect',data))['session_id']
+        self.cfg=self.store.profiles[MID]
+        self.seed=self.store.current(MID)
+        self.rev,self.geo=sweeps.active(self.store,MID)
+        self.jpg=(self.store.folder(MID)/'geometry/reference.jpg').read_bytes()
+
+    async def post(self,path,body,headers=None,code=200):
+        r=await self.client.post(path,json=body,headers=headers or self.h)
+        self.assertEqual(r.status,code,await r.text())
+        return await r.json()
+
+    async def get(self,path,headers=None,code=200,**kwargs):
+        r=await self.client.get(path,headers=headers or self.h,**kwargs)
+        self.assertEqual(r.status,code,await r.text() if code!=200 else '')
+        return r
+
+    def fixture(self,mid):
+        scan=self.geo['scan'];w=len(scan['land_grid'][0]);h=len(scan['land_grid'])
+        # Synthetic track fixture: two clean, disconnected line segments.
+        track=[['0']*w for _ in range(h)]
+        for x in range(15,75):track[28][x]='1'
+        for y in range(32,65):track[y][85]='1'
+        return dict(map_id=mid,base_fingerprint=self.cfg['fingerprint'] if mid==MID else None,
+          base_sweep_revision=self.rev if mid==MID else 0,
+          reference_screen=self.geo['canonical']['frame'],field=self.geo['field'],reference_sha256=sha(self.jpg),
+          reference_jpeg=base64.b64encode(self.jpg).decode() if mid!=MID else '',
+          step_x=scan['step_x'],step_y=scan['step_y'],land_grid=scan['land_grid'],water_grid=scan['water_grid'],
+          large_grid=scan['land_grid'],track_grid=[''.join(r) for r in track],frames=35,bloon_color='purple',
+          prepared=True,water_scanned=True,land_scanned=True,large_scanned=True,track_complete=True,
+          alignment_verified=True,round_end='victory')
+
+    async def request(self,mid):
+        o=dict(map_id=mid,id=self.device,prepared=True,reason='Operator challenge ready')
+        j=await self.post('/admin/calibration_request',o,ADMIN)
+        beat=await self.post(BASE+'/trainers/heartbeat',dict(game_id=None,state='connected'))
+        self.assertEqual(beat['calibration_assignments'][0]['id'],j['id'])
+        self.assertEqual(j['slot_count'],64)
+        await self.post(BASE+'/calibrations/'+j['id']+'/claim',dict(prepared=True))
+        return j['id']
+
+    async def submit(self,j,body):
+        return await self.post(BASE+'/calibrations/'+j+'/submit',body)
+
+    async def test_expand_preserve_replay_and_restart(self):
+        j=await self.request(MID)
+        body=self.fixture(MID)
+        invalid=dict(body,track_grid=['0'*len(body['track_grid'][0])]*len(body['track_grid']))
+        await self.post(BASE+'/calibrations/'+j+'/submit',invalid,code=422)
+        self.assertEqual((await self.submit(j,body))['status'],'submitted')
+        self.assertEqual((await self.submit(j,body))['status'],'submitted')
+        before=await (await self.get('/admin/calibrations/'+j,ADMIN)).json()
+        self.assertEqual(before['geometry']['scan']['canonical_slots'][:32],self.cfg['spec']['slots'])
+        proposal=await self.post('/admin/calibration_regenerate',dict(id=j,weights={'proximity':10,'coverage':10,'dispersion':70,'clearance':10}),ADMIN)
+        self.assertEqual(len(proposal['geometry']['scan']['canonical_slots']),64)
+        self.assertEqual(self.store.current(MID),self.seed)
+        done=await self.post('/admin/calibration_approve',dict(id=j,reason='Verified track'),ADMIN)
+        self.assertEqual(done['status'],'published')
+        cfg=self.store.profiles[MID];new=self.store.current(MID)
+        self.assertEqual(cfg['spec']['n_actions'],1934)
+        self.assertEqual(cfg['spec']['slots'][:32],self.cfg['spec']['slots'])
+        self.assertEqual(new['samples'],self.seed['samples'])
+        self.assertNotEqual(cfg['fingerprint'],self.cfg['fingerprint'])
+        self.assertEqual(new['version'],self.seed['version']+1)
+        a=self.root/'old.npz';b=self.root/'new.npz'
+        write(a,self.store.artifact(self.seed,'models'));write(b,self.store.artifact(new,'models'))
+        a=validate_model(a,self.cfg);b=validate_model(b,cfg)
+        mapping=np.r_[np.arange(142),142+(np.arange(28)[:,None]*64+np.arange(32)[None,:]).ravel()]
+        with np.load(io.BytesIO(self.store.artifact(self.seed,'replays'))) as oldrows,np.load(io.BytesIO(self.store.artifact(new,'replays'))) as newrows:
+            self.assertTrue(np.array_equal(newrows['a'],mapping[oldrows['a']]))
+            self.assertTrue(np.array_equal(newrows['m2'][:,mapping],oldrows['m2']))
+            self.assertTrue(np.array_equal(newrows['r'],oldrows['r']))
+            self.assertTrue(np.allclose(a.net.forward(oldrows['s'][:64]),b.net.forward(newrows['s'][:64])[:,mapping],rtol=1e-5,atol=1e-4))
+        await self.get(BASE+'/models/'+self.seed['id'],params=dict(map_id=MID,fingerprint=cfg['fingerprint']),code=404)
+        await self.post('/admin/rollback',dict(id=self.seed['id']),ADMIN,409)
+        # Late old-layout games remain archived and cannot train.
+        packet=pack(example(self.device,{**self.seed,'fingerprint':self.cfg['fingerprint']}))
+        r=await self.client.post(BASE+'/games/upload',data=packet,headers={**self.h,'X-Sha256':sha(packet)})
+        self.assertEqual(r.status,201,await r.text())
+        receipt=await r.json()
+        self.assertEqual(receipt['state'],'archived')
+        r=await self.client.post(BASE+'/games/upload',data=packet,headers={**self.h,'X-Sha256':sha(packet)})
+        self.assertEqual(r.status,200,await r.text())
+        self.assertTrue((await r.json())['duplicate'])
+        # Restart and backup restoration load the DB profile rather than the 32-slot seed.
+        restored=Store(self.root)
+        self.assertEqual(restored.profiles[MID]['fingerprint'],cfg['fingerprint'])
+        backup=Store(self.store.backup())
+        self.assertEqual(backup.current(MID),new)
+        self.assertEqual(backup.profiles[MID]['spec']['n_actions'],1934)
+        # A future full sweep keeps the complete 64-slot geometry unchanged.
+        self.cfg=cfg;self.rev=2;self.geo=sweeps.active(self.store,MID)[1]
+        j=await self.request(MID)
+        await self.submit(j,self.fixture(MID))
+        await self.post('/admin/calibration_approve',dict(id=j,reason='Terrain refresh'),ADMIN)
+        self.assertEqual(self.store.current(MID),new)
+        self.assertEqual(self.store.profiles[MID]['fingerprint'],cfg['fingerprint'])
+        self.assertEqual(sweeps.active(self.store,MID)[0],3)
+
+    async def test_new_map_and_no_cross_map_weights(self):
+        j=await self.request('new_map')
+        await self.submit(j,self.fixture('new_map'))
+        await self.post('/admin/calibration_approve',dict(id=j,reason='Verified new map'),ADMIN)
+        cfg=self.store.profiles['new_map'];m=self.store.current('new_map')
+        self.assertEqual(len(cfg['spec']['slots']),64)
+        self.assertEqual(m['samples'],0)
+        self.assertEqual(m['updates'],0)
+        with np.load(io.BytesIO(self.store.artifact(m,'replays'))) as rows:
+            self.assertEqual(rows['m2'].shape,(0,1934))
+        self.assertEqual(self.store.current(MID),self.seed)
+        from central.training import train_one
+        packet=pack(example(self.device,{**m,'fingerprint':cfg['fingerprint'],'n_actions':1934,'sweep_revision':1}))
+        result=await self.client.post(BASE+'/games/upload',data=packet,headers={**self.h,'X-Sha256':sha(packet)})
+        self.assertEqual(result.status,201,await result.text())
+        self.assertEqual((await result.json())['state'],'queued')
+        self.assertTrue(train_one(self.store,steps=1))
+        m=self.store.current('new_map')
+        self.assertEqual(m['samples'],32)
+        self.assertEqual(m['version'],2)
+        restored=Store(self.root)
+        self.assertEqual(restored.current('new_map'),m)
+        self.assertEqual(restored.profiles['new_map']['fingerprint'],cfg['fingerprint'])
+        geom=await (await self.get(BASE+'/maps/new_map')).json()
+        self.assertEqual(geom['sweep_revision'],1)
+        self.assertEqual(len(geom['slots']),64)
+
+    async def test_prepared_and_no_training_during_scan(self):
+        await self.post('/admin/calibration_request',dict(map_id=MID,id=self.device,prepared=False,reason='test'),ADMIN,422)
+        j=await self.request(MID)
+        await self.post(BASE+'/games/start',dict(map_id=MID,fingerprint=self.cfg['fingerprint'],game_id=uid(),model_id=self.seed['id']),code=409)
+        await self.post('/admin/calibration_cancel',dict(id=j,reason='Operator cancelled'),ADMIN)
+        await self.post(BASE+'/calibrations/'+j+'/submit',self.fixture(MID),code=409)

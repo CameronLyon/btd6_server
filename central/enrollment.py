@@ -1,7 +1,7 @@
 """Bridge the trainer's per-device enrollment and per-map inventory to protocol v1."""
 import re
 from .packets import encode, sha, require, utc, identifier, decode, replay
-from .storage import audit,write
+from .storage import audit,write,serialized
 
 
 def request_approval(store,token,data):
@@ -37,6 +37,7 @@ def approve(store,device,accepted):
         audit(db,'admin',device,'approved' if accepted else 'denied',row['name'])
 
 
+@serialized
 def cursor_inventory(store,device,session,data):
     require(isinstance(data['maps'],list) and len(data['maps'])<=200,'Bad map inventory')
     upload=[]

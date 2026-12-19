@@ -113,3 +113,47 @@ idle boundary, honor local stop/kill, check for cancellation, and not overwrite
 the currently approved geometry until the server publishes a revision. No
 arbitrary screenshots or model files in the sweep payload. 1 MiB JSON budget.
 New/unprovisioned maps and layout changes remain explicit profile migrations.
+
+## Operator-prepared full calibration, fixed 64 slots (additive v1)
+
+Use idle connection with map_id omitted/null for a not-yet-provisioned map.
+GET /api/v1/calibrations/assignments or heartbeat.calibration_assignments returns
+active assignments: id, map_id, device_id, base_fingerprint (null for new),
+base_revision (0 for new), status, weights, slot_count=64. Do not use normal
+game-start or uploads for this challenge. Claim POST /api/v1/calibrations/{id}/claim
+with prepared=true only after explicit local confirmation. POST .../fail with
+reason; GET .../{id} retrieves status/cancellation. POST .../submit with immutable
+JSON (see integration handoff). Existing map uses its canonical reference frame,
+field, step_x/y and reference SHA. New map provides a bounded full-frame JPEG
+(reference_jpeg base64 <=400000 decoded bytes, matching aspect and SHA), canonical
+screen and field and lattice steps. Four equal binary row-string grids:
+land_grid, water_grid, large_grid (subset of land), track_grid (clean centerline),
+shape floor((end-start)/step)+1 in each axis, at most 30000 cells. Also map_id,
+base_fingerprint, base_sweep_revision, prepared, land_scanned, water_scanned,
+large_scanned, track_complete, alignment_verified (all true), frames >=10,
+bloon_color purple/blue, round_end victory/wave_empty. No raw video. Existing map
+reference is not replaced. Only approved trainer may submit; same logical JSON
+retries under same ID are idempotent. The server trusts operator/registration
+attestation and checks grid plausibility, not actual BTD6 challenge rules.
+
+Admin request POST /admin/calibration_request: {map_id,id:device_id,prepared:true,
+weights:{proximity:35,coverage:30,dispersion:25,clearance:10},reason}. Preview GET
+/admin/calibrations/{id}; regenerate POST /admin/calibration_regenerate {id,weights};
+approve/reject/cancel via /admin/calibration_approve, calibration_reject,
+calibration_cancel {id,reason}. Preview includes geometry.scan.canonical_slots,
+track_grid, dartling_spot, slot_aim. Server fixes 64 slots (not configurable).
+For already expanded maps, regenerate preserves all 64; weights only change
+selection of newly added positions, never learned coordinates.
+
+64-slot fingerprint: continuous slot IDs 0..63, same tower ordering, 392 inputs,
+1934 outputs (142 + 28*64), hidden [128,128], unchanged reward and hero/mode.
+Install exact server geometry/brain atomically at the game boundary. Rebuild
+BuildModel and DQNAgent with server dimensions; clear local incompatible replay
+from active agent but preserve its archive. Keep original 16 board records and
+screen-normalized observation semantics; occupied fraction is taken/64. For
+placement use spec.slots order, not ordinary+large concatenation of scan lists.
+Global aim geometry.scan.dartling_spot (canonical px), per-slot optional
+geometry.scan.slot_aim[id]. Convert through validated registration. Existing
+32-slot owners must reconnect/resync before starting next game; old layout
+packets are archive-only and old model downloads under new fingerprint return
+404. No reward, Discord controls or launch behavior changed.

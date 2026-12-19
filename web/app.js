@@ -1,6 +1,7 @@
 'use strict';
 const $=s=>document.getElementById(s);
 let key=sessionStorage.getItem('serverKey')||'', data, map, tab='Overview', toastTimer, busy=false;
+let calPreview=null,calDraft={map_id:'',trainer:'',prepared:false,proximity:35,coverage:30,dispersion:25,clearance:10,reason:''};
 let sweepData=null,mapLoading=false,sweepPreview=false,sweepTerrain=true,sweepSlots=true,sweepTrainer='';
 const icons={
  Overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -89,7 +90,43 @@ function trainer(t){
  (command?'<p>Last request · '+pretty(command.action)+' · '+h(command.status)+' '+h(command.reason)+'</p>':'')+
  '<div class="actions">'+btn(t.held?'unhold':'hold',t.held?'Unhold data':'Hold new data',t.id)+btn('revoke','Revoke token',t.id,'red')+'</div></article>';
 }
-function mapsView(){
+
+function calWeights(){return Object.fromEntries(['proximity','coverage','dispersion','clearance'].map(k=>[k,Number(calDraft[k])]))}
+function rememberCal(e){const k=e.target.dataset?.cal;if(k)calDraft[k]=e.target.type==='checkbox'?e.target.checked:e.target.value}
+function calibrationPanel(){
+ const eligible=data.trainers.filter(t=>!t.held&&t.online);
+ const d=calDraft;
+ const weights=['proximity','coverage','dispersion','clearance'].map(k=>'<label>'+pretty(k)+' <input type="number" min="0" max="100" step="1" data-cal="'+k+'" value="'+h(d[k])+'" class="weight-input"></label>').join(' ');
+ const form='<p>Prepare the correct empty one-round challenge on the trainer (high lives/cash, slow blue or purple Bloons). The server assigns calibration only; it does not configure the game.</p>'+
+   '<div class="actions"><label>Map ID <input data-cal="map_id" placeholder="'+h(map.map_id)+'" value="'+h(d.map_id)+'"></label><label>Trainer <select data-cal="trainer">'+eligible.map(t=>'<option value="'+h(t.id)+'" '+(d.trainer===t.id?'selected':'')+'>'+h(t.name)+'</option>').join('')+'</select></label></div>'+
+   '<div class="actions">'+weights+'</div><div class="actions"><label><input type="checkbox" data-cal="prepared" '+(d.prepared?'checked':'')+'> Correct challenge prepared</label><label>Reason <input data-cal="reason" value="'+h(d.reason)+'"></label>'+btn('calibration_request','Request 64-slot calibration','','primary',!eligible.length)+'</div>';
+ const rows=(data.calibrations||[]).map(j=>[h(j.map_id),h(data.trainers.find(t=>t.id===j.device_id)?.name||j.device_id),pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),h(j.decision||j.reason),
+   (j.has_proposal?btn('calibration_preview','Preview',j.id):'')+(j.status==='submitted'?btn('calibration_reject','Reject',j.id,'red'):['assigned','scanning'].includes(j.status)?btn('calibration_cancel','Cancel',j.id,'red'):'')]);
+ const p=calPreview, g=p?.geometry;
+ const proposal=g?card('Calibration preview','64 slots • orange track • green land • blue water • red Dartling target',
+   '<canvas id="calCanvas" class="map-canvas" width="960" height="600"></canvas><p>'+fmt(g.scan.track_frames)+' analyzed frames · '+fmt(g.scan.path_cells)+' track cells · '+g.scan.canonical_slots.length+' proposed slots</p>',
+   p.status==='submitted'?btn('calibration_regenerate','Regenerate with weights above',p.id)+btn('calibration_approve','Publish 64-slot configuration',p.id,'primary'):''):'';
+ return card('Full map calibration','Fixed 64 slots. Preserve existing valid slot IDs; weights affect newly added sites.',form)+
+   card('Calibration jobs','New maps appear here before approval.',table(['Map','Trainer','Status','Details',''],rows))+proposal;
+}
+function mapsView(){return calibrationPanel()+terrainView()}
+function paintCalibration(){
+ const canvas=$('calCanvas'),p=calPreview,g=p?.geometry;if(!canvas||!g)return;
+ const img=new Image();img.onload=()=>{
+   if(!canvas.isConnected)return;
+   canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+   const c=canvas.getContext('2d'),s=g.scan,fx=canvas.width/g.canonical.frame.w,fy=canvas.height/g.canonical.frame.h;
+   c.drawImage(img,0,0);const [left,top]=g.field,dx=s.step_x*fx,dy=s.step_y*fy;
+   for(let r=0;r<s.land_grid.length;r++)for(let col=0;col<s.land_grid[r].length;col++){
+     const color=s.track_grid[r][col]==='1'?'rgba(255,150,35,.85)':s.land_grid[r][col]==='1'?'rgba(60,220,105,.32)':s.water_grid[r][col]==='1'?'rgba(45,150,255,.42)':null;
+     if(color){c.fillStyle=color;c.fillRect(left*fx+col*dx-dx/2,top*fy+r*dy-dy/2,dx,dy)}
+   }
+   for(const slot of s.canonical_slots){const x=slot.xy[0]*fx,y=slot.xy[1]*fy;c.fillStyle=slot.large?'#674399':'#123d48';c.beginPath();c.arc(x,y,8,0,Math.PI*2);c.fill();c.strokeStyle=slot.id<32?'#fff':'#ffdf93';c.stroke();c.fillStyle='#fff';c.font='bold 9px Segoe UI';c.textAlign='center';c.textBaseline='middle';c.fillText(slot.id,x,y)}
+   const aim=s.dartling_spot;c.strokeStyle='#ff3030';c.lineWidth=3;c.beginPath();c.moveTo(aim[0]*fx-8,aim[1]*fy);c.lineTo(aim[0]*fx+8,aim[1]*fy);c.moveTo(aim[0]*fx,aim[1]*fy-8);c.lineTo(aim[0]*fx,aim[1]*fy+8);c.stroke();
+ };img.src=p.reference_image;
+}
+
+function terrainView(){
  const d=sweepData;
  if(!d||d.map_id!==map.map_id)return card('Canonical map','Loading terrain and reference image…','');
  const candidate=sweepPreview&&d.candidate, stats=candidate?d.candidate_stats:d.stats;
@@ -104,7 +141,7 @@ function mapsView(){
    '<div class="map-counts"><span><b>'+fmt(stats.land)+'</b> land</span><span><b>'+fmt(stats.water)+'</b> water</span><span><b>'+fmt(stats.unplaceable)+'</b> other</span><span><b>'+d.slots.length+'</b> fixed slots</span></div>';
  const actions='<p>Assign one approved trainer to sweep the empty map at a safe game boundary. Existing canonical slot coordinates and the model fingerprint stay fixed.</p>'+
    '<div class="actions">'+(eligible.length?select:'<small>No eligible trainers</small>')+
-   btn('sweep_request','Request sweep','','primary',!eligible.length||!!active)+
+   btn('sweep_request','Terrain-only sweep','','primary',!eligible.length||!!active)+
    btn('sweep_import','Import sweep JSON','','',!!active)+'</div>'+
    (active?'<p>'+pill(pretty(active.status),active.status==='submitted'?'hold':'on')+' '+h(active.device_id?(data.trainers.find(t=>t.id===active.device_id)?.name||active.device_id):'Operator import')+' &nbsp; '+h(active.reason)+'</p>':'<p>No sweep awaiting action.</p>')+
    (active?.status==='submitted'?'<p><strong>'+fmt(active.changed_cells)+' changed grid cells</strong> · '+h(active.source)+'</p><div class="actions">'+btn('sweep_preview','Preview proposal')+btn('sweep_approve','Publish terrain',active.id,'primary')+btn('sweep_reject','Reject',active.id,'red')+'</div>':
@@ -119,6 +156,7 @@ function mapsView(){
    card('Assignments and submissions','Proposed or rejected data never changes live terrain.',table(['Requested','Trainer','Base','Status','Changed cells','Details'],d.jobs.map(j=>[time(j.created),h(j.device_id?(data.trainers.find(t=>t.id===j.device_id)?.name||j.device_id):'Operator import'),'v'+j.base_revision,pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),fmt(j.changed_cells),h(j.decision||j.source||j.reason)])));
 }
 function paintMap(){
+ paintCalibration();
  const canvas=$('mapCanvas'),d=sweepData;if(!canvas||!d)return;
  const scan=sweepPreview&&d.candidate?d.candidate:d.scan;
  const img=new Image();
@@ -134,6 +172,8 @@ function paintMap(){
        c.fillRect(left*sx+x*dx-dx/2,top*sy+y*dy-dy/2,dx,dy);
      }
    }
+   if(scan.track_grid)for(let y=0;y<scan.track_grid.length;y++)for(let x=0;x<scan.track_grid[y].length;x++)if(scan.track_grid[y][x]==='1'){c.fillStyle='rgba(255,147,45,.85)';c.fillRect(left*sx+x*dx-dx/2,top*sy+y*dy-dy/2,dx,dy)}
+   if(scan.dartling_spot){c.fillStyle='#ff3f3f';c.beginPath();c.arc(scan.dartling_spot[0]*sx,scan.dartling_spot[1]*sy,7,0,Math.PI*2);c.fill()}
    if(sweepSlots)for(const slot of d.slots){
      const x=slot.xy[0]*sx,y=slot.xy[1]*sy,r=slot.large?11:9;
      c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=slot.large?'#203b27':'#122d38';c.fill();c.lineWidth=1.5;
@@ -181,7 +221,7 @@ function view(){
  table(['Tower','Efficiency','Samples'],ranking(map.towers).map(([name,[v,n]])=>[pretty(name),fmt(v),fmt(n)]))+'</article><article>'+head('Placement evidence','Best observed score per slot with at least 3 samples')+
  table(['Slot','Terrain','Tower','Score'],map.slots.map(slot=>{const top=Object.entries(map.spots).filter(([k,v])=>k.endsWith('|'+slot.id)&&v[1]>=3).sort((a,b)=>b[1][0]-a[1][0])[0];return [slot.id,h(slot.kind),pretty(top?.[0].split('|')[0]),fmt(top?.[1][0])]}))+'</article></div>';
  case 'Models':return card('Published checkpoints','Restoring creates a new version with the selected weights and optimizer. Current knowledge and replay stay in use.',table(
- ['Version','Published','Samples','Updates','Mean loss','Model ID',''],data.models.filter(m=>m.map_id===map.map_id).map(m=>['v'+m.version,time(m.created),fmt(m.samples),fmt(m.updates),m.loss?.toFixed(4)??'—',short(m.id),m.id===map.model.id?pill('Active','on'):btn('rollback','Restore',m.id)])),btn('backup','Back up all maps'));
+ ['Version','Published','Samples','Updates','Mean loss','Model ID',''],data.models.filter(m=>m.map_id===map.map_id).map(m=>['v'+m.version,time(m.created),fmt(m.samples),fmt(m.updates),m.loss?.toFixed(4)??'—',short(m.id),m.id===map.model.id?pill('Active','on'):m.compatible===false?pill('Previous layout','hold'):btn('rollback','Restore',m.id)])),btn('backup','Back up all maps'));
  case 'Irregularities':return card('Held for review','Across all maps. Held data cannot update weights or shared knowledge.',data.held.length?table(['Trainer','Map','Game','Reason','Review'],data.held.map(g=>
  [h(g.name),pretty(g.map_id),short(g.game_id),h(g.evidence.join(' · ')),btn('release','Release',g.game_id)+' '+btn('reject','Reject',g.game_id,'red')])):empty('Review queue is clear','Flagged games will appear here before training.'))+
  card('Trainer holds','A hold blocks queued, in-progress and future submissions from publication. Unholding does not release individual games.',table(['Device','Identity','Held games','Status',''],data.trainers.map(t=>[h(t.name),short(t.id),data.held.filter(g=>g.trainer_id===t.id).length,pill(t.held?'Held':'Accepting',t.held?'hold':'on'),btn(t.held?'unhold':'hold',t.held?'Unhold':'Hold data',t.id)])))+
@@ -214,7 +254,8 @@ async function refresh(){
 function signout(){sessionStorage.removeItem('serverKey');key='';data=null;sweepData=null;$('gate').reset();$('shell').hidden=true;$('login').hidden=false;$('content').innerHTML='';$('dialog').close()}
 $('gate').onsubmit=async e=>{e.preventDefault();key=$('token').value.trim();await refresh();if(data)sessionStorage.setItem('serverKey',key)};
 $('logout').onclick=signout;$('map').onchange=()=>{sweepPreview=false;draw();loadMap()};
-document.addEventListener('change',e=>{if(e.target.id==='sweepTrainer')sweepTrainer=e.target.value});
+document.addEventListener('change',e=>{if(e.target.id==='sweepTrainer')sweepTrainer=e.target.value;rememberCal(e)});
+document.addEventListener('input',rememberCal);
 function ask(title,prompt,field,action,secret=false){
  const d=$('dialog'),input=$('field');
  $('caption').textContent=title;$('prompt').textContent=prompt;$('reason').textContent='';
@@ -234,6 +275,14 @@ document.addEventListener('click',async e=>{
  const {act,id}=el.dataset;
  if(act==='goto'){tab=id;draw();if(tab==='Maps')loadMap();window.scrollTo(0,0);return}
  const submit=async (route,body)=>{const r=await api(route,body);notify(r.command_id?'Requested. Await trainer confirmation.':r.backup?'Backup saved · '+r.backup:'Request complete')};
+ if(act.startsWith('calibration_')){
+   try{
+     if(act==='calibration_request'){const d=calDraft;const r=await api(act,{map_id:d.map_id||map.map_id,id:d.trainer||data.trainers.find(t=>!t.held&&t.online)?.id,prepared:d.prepared,weights:calWeights(),reason:d.reason});calDraft.prepared=false;calDraft.reason='';calPreview=null;notify('Calibration assigned. The trainer must confirm and start Scan.');await refresh();return}
+     if(act==='calibration_preview'){calPreview=await api('calibrations/'+id);Object.assign(calDraft,calPreview.weights);draw();return}
+     if(act==='calibration_regenerate'){calPreview=await api(act,{id,weights:calWeights()});notify('Proposal regenerated from stored calibration.');draw();return}
+     if(['calibration_approve','calibration_reject','calibration_cancel'].includes(act)){ask(pretty(act),act==='calibration_approve'?'Publish the reviewed 64-slot configuration. Finish all normal games and queued training first. Existing compatible slot IDs are preserved.':'Record the decision. Live geometry is unchanged.','Reason',async reason=>{await api(act,{id,reason});calPreview=null;sweepData=null;notify('Calibration decision recorded.');await refresh()});return}
+   }catch(err){notify(err.message)}return
+ }
  if(act.startsWith('sweep_')){
    if(act==='sweep_preview'||act==='sweep_active'){sweepPreview=act==='sweep_preview';draw();return}
    if(act==='sweep_terrain'){sweepTerrain=!sweepTerrain;draw();return}

@@ -5,6 +5,8 @@ import re
 import secrets
 import shutil
 import sqlite3
+import threading
+from functools import wraps
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -95,18 +97,34 @@ def validate_model(path, cfg):
     return agent
 
 
+def serialized(fn):
+    @wraps(fn)
+    def wrapped(store,*args,**kwargs):
+        with store.layout_lock:
+            return fn(store,*args,**kwargs)
+    return wrapped
+
+
 class Store:
     def __init__(self, path, profiles=None):
         self.home = Path(path).resolve()
         self.home.mkdir(parents=True,exist_ok=True)
         self.dbpath=self.home/'central.sqlite3'
         self.profiles={}
+        self.layout_lock=threading.RLock()
         self.profile_dir=Path(profiles or ROOT/'profiles')
         with self.db() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(SCHEMA)
+            from .calibration import SCHEMA as CALIBRATION_SCHEMA
+            db.executescript(CALIBRATION_SCHEMA)
         for folder in sorted(self.profile_dir.glob('*/profile.json')):
             self.install(folder.parent)
+        with self.db() as db:
+            for row in db.execute('SELECT lp.*,m.fingerprint FROM layout_profiles lp JOIN maps m ON m.id=lp.map_id'):
+                cfg=decode(row['profile'])
+                require(cfg['fingerprint']==row['fingerprint'] and len(cfg['spec']['slots'])==64 and cfg['spec']['n_actions']==1934,'Invalid persisted layout',503)
+                self.profiles[row['map_id']]=cfg
         require(self.profiles,'No profiles installed')
 
     @contextmanager
@@ -146,6 +164,8 @@ class Store:
         dest=self.folder(mid)
         with self.db(True) as db:
             installed=db.execute('SELECT * FROM maps WHERE id=?',(mid,)).fetchone()
+            if installed and db.execute('SELECT 1 FROM layout_profiles WHERE map_id=?',(mid,)).fetchone():
+                return  # active layout is loaded from SQLite after the immutable seed
             if installed:
                 require(installed['fingerprint']==cfg['fingerprint'],'Existing map has different fingerprint')
                 root=dest/'geometry'
@@ -230,9 +250,31 @@ class Store:
                 'stored':True,'duplicate':duplicate,'review_state':review,
                 'training':'queued' if newly_queued and state=='queued' else 'not_promised','reason':reason}
 
+    @serialized
     def ingest(self,data,trainer,importing=False,expected_game=None,expected_map=None):
         digest=sha(data)
-        p=parse_packet(data,self.profiles,trainer,importing)
+        # A lost receipt remains recoverable even after layout migration.
+        with self.db() as db:
+            known=db.execute('SELECT * FROM games WHERE trainer_id=? AND sha256=?',(trainer,digest)).fetchone()
+        if known:
+            require(expected_game in (None,known['game_id']) and expected_map in (None,known['map_id']),'Upload headers do not match archive',409)
+            self.verify_game(known)
+            return self.receipt(known,duplicate=True),200
+        with self.db() as db:
+            require(not db.execute("SELECT 1 FROM calibration_jobs WHERE device_id=? AND status='scanning'",(trainer,)).fetchone(),'Calibration in progress; defer gameplay uploads',409)
+        historical=False
+        try:
+            p=parse_packet(data,self.profiles,trainer,importing)
+        except Problem as exc:
+            if exc.code!=409: raise
+            from .packets import unpack, MEMBERS, MIB
+            files=unpack(data,MEMBERS | ({'knowledge.json'} if importing else set()),64*MIB)
+            m=decode(files['metadata.json'])
+            with self.db() as db:
+                old=db.execute('SELECT profile FROM layout_history WHERE map_id=? AND fingerprint=?',(m.get('map_id'),m.get('fingerprint'))).fetchone()
+            if not old: raise
+            p=parse_packet(data,{m['map_id']:decode(old['profile'])},trainer,importing)
+            historical=True
         m=p['meta']
         mid,gid,vid=m['map_id'],m['game_id'],m.get('model_id')
         require(expected_game in (None,gid) and expected_map in (None,mid),'Upload headers do not match archive',409)
@@ -252,7 +294,10 @@ class Store:
             if not p['legacy']:
                 from .sweeps import game_flags
                 flags.extend(game_flags(db,mid,m))
-                source=db.execute('SELECT sha256 FROM models WHERE map_id=? AND id=?',(mid,vid)).fetchone()
+                source=db.execute('SELECT * FROM models WHERE map_id=? AND id=?',(mid,vid)).fetchone()
+                from .calibration import model_compatible
+                if source and not historical:
+                    require(model_compatible(self,dict(source)),'Model layout mismatch',409)
                 require(source and (not m.get('model_sha256') or source['sha256']==m['model_sha256']),
                         'Unknown model for map or wrong model hash',409)
                 start=db.execute('SELECT * FROM starts WHERE game_id=?',(gid,)).fetchone()
@@ -265,12 +310,16 @@ class Store:
                 flags.append('Trainer on hold')
             if r_hash and db.execute("SELECT 1 FROM games WHERE map_id=? AND replay_hash=? AND state IN ('queued','training','trained','held')",(mid,r_hash)).fetchone():
                 flags.append('Identical replay under another game ID')
-            state=('held' if flags else 'queued') if p['complete'] else 'archived'
+            if historical:
+                flags.append('Archived: previous slot layout; never trained directly')
+            state='archived' if historical else (('held' if flags else 'queued') if p['complete'] else 'archived')
             write(ref,data)
             db.execute('INSERT INTO games VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (gid,trainer,mid,model,digest,p['content'],r_hash,state,json.dumps(flags),
                         result['outcome'],result['rounds_done'],result['total_reward'],samples,utc(),
                         None,json.dumps(p['diag'])[:2500],int(p['legacy'])))
+            if historical:
+                db.execute('INSERT OR IGNORE INTO archived_layout_games VALUES(?)',(gid,))
             if not p['legacy']:
                 rev=m.get('sweep_revision')
                 verified=m.get('alignment_verified')
@@ -287,6 +336,7 @@ class Store:
             db.execute('DELETE FROM sessions')
             db.execute("UPDATE commands SET status='expired' WHERE status IN ('pending','received')")
 
+    @serialized
     def review(self,action,target,reason):
         require(isinstance(reason,str) and 2<=len(reason.strip())<=500,'Enter a review reason')
         identifier(target)
@@ -300,6 +350,7 @@ class Store:
                 g=db.execute('SELECT * FROM games WHERE game_id=?',(target,)).fetchone()
                 require(g and g['state']=='held','Game is not on hold',409)
                 if action=='release':
+                    require(not db.execute('SELECT 1 FROM archived_layout_games WHERE game_id=?',(target,)).fetchone(),'Previous-layout packet cannot be released for training',409)
                     require(not db.execute('SELECT held FROM trainers WHERE id=?',(g['trainer_id'],)).fetchone()[0],
                             'Unhold the trainer before releasing this packet',409)
                     require(not db.execute("""SELECT 1 FROM games WHERE map_id=? AND replay_hash=? AND
@@ -310,6 +361,7 @@ class Store:
                 raise Problem('Unknown review operation')
             audit(db,'admin',target,action,reason)
 
+    @serialized
     def backup(self):
         """Snapshot the SQLite pointers, then copy their immutable objects."""
         dest=self.home/'backups'/uid()

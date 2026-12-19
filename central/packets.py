@@ -165,6 +165,7 @@ def _parse(data, profiles, trainer, importing):
     from .compat import check_patch, tower_list
     cursor=manifest.get('schema')=='btd6ai.gamezip.v1'
     m = decode(files['metadata.json'])
+    require(m.get('calibration') is not True and m.get('calibration_job_id') is None,'Calibration is not training data',409)
     if cursor:
         require(all(manifest.get(k)==m.get(k) for k in ['game_id','map_id','model_id','device_id','hero','mode','fingerprint']),
                 'Manifest and metadata differ')

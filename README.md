@@ -79,3 +79,33 @@ sweep revision after terrain revision 2, an unknown revision, or an explicitly
 unverified alignment is held rather than trained. Older v1 clients continue
 to work against the original revision, but the dashboard marks their alignment
 as unreported; update the trainer before relying on shared placements.
+
+## Full map calibration (64 slots)
+
+An operator prepares the correct empty custom one-round challenge before
+requesting full calibration. The server does not create challenges or configure
+the game. In Maps, enter the canonical map slug (including a not-yet-provisioned
+one), choose an online trainer, confirm preparation and request calibration.
+The trainer confirms locally before claiming. It sweeps terrain and records a
+complete slow purple/blue Bloon wave. No calibration actions count as training.
+The server validates a canonical lattice, generates a 64-slot proposal and
+computes a common Dartling target and alternative per-slot targets. Proximity,
+coverage, dispersal and clearance weights can be adjusted and the proposal
+regenerated without rescanning. This does not change the live layout until
+approval. An existing 32-slot layout keeps IDs 0-31 and their exact positions,
+and appends 32 new slots; later full calibrations preserve all 64 positions.
+A conflicting previously approved slot invalidates the proposal (rescan rather
+than silently move its meaning). New maps start with separate fresh weights,
+empty knowledge/replay, and use the existing Test/Silas 28-tower profile family.
+The server does not prove that a challenge has the correct rules; the trainer
+and operator must verify it.
+
+Publication: finish current games and allow the queue to drain. The 32-to-64
+migration remaps action outputs, replay actions/masks and visit counts, adjusts
+occupied fraction feature 6 and corresponding first-layer weights, preserves
+hidden/target weights and historical rewards and initializes new output columns.
+Adam moments are reset for the new parameterization. The old checkpoint and
+archives remain; incompatible previous-layout game uploads are archived without
+training and old checkpoints cannot be restored into a new layout. Back up first.
+The active profile is stored transactionally in SQLite; source seed files are not
+modified. See docs/PROTOCOL.md and Cursor_Calibration_64_Slots.txt for integration.

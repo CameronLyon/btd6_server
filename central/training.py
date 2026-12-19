@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .packets import FIELDS, digest_rows, encode, decode, parse_packet, require, sha, uid, utc
-from .storage import audit, validate_model, write
+from .storage import audit, validate_model, write, serialized
 
 LOG=logging.getLogger('learner')
 
@@ -70,6 +70,7 @@ def advance(store,game,steps=None):
         base=decode(store.artifact(store.model(pkt['meta']['model_id']),'knowledge'))
         merge_patch(k,base,pkt['delta'])
         pkt['delta']={}
+    k.setdefault('action_visits',{'counts':{}})['n']=cfg['spec']['n_actions']
     apply_events(k,pkt,rows)
     with tempfile.TemporaryDirectory(dir=store.home) as td:
         path=Path(td)/'model.npz'
@@ -112,6 +113,7 @@ def advance(store,game,steps=None):
         audit(db,'learner',gid,'published',vid)
 
 
+@serialized
 def train_one(store,steps=None):
     with store.db(True) as db:
         g=db.execute("SELECT * FROM games WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
@@ -130,9 +132,12 @@ def train_one(store,steps=None):
     return True
 
 
+@serialized
 def rollback(store,vid):
     """Restore a model and optimizer without discarding new knowledge or replay."""
     previous=store.model(vid)
+    from .calibration import model_compatible
+    require(model_compatible(store,previous),'Cannot restore weights from a different slot layout',409)
     mid=previous['map_id']
     current=store.current(mid)
     new=uid()

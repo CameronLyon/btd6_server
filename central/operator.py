@@ -9,7 +9,7 @@ from .storage import audit
 ACTIONS={'stop','resume','skip_round','kill_switch','clear_kill','sync','exploration'}
 ALLOWED={'status','game_id','map_id','model_id','round','lives','money','exploration','pending_uploads',
          'task','error','kill_latched','calibration','reward','elapsed','tower_count','paused','sync_state',
-         'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots'}
+         'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots','calibration_job_id','calibration_phase'}
 
 
 def online(t):
@@ -82,8 +82,9 @@ def heartbeat(store,trainer,session,data):
              for v in status.values()),'Invalid telemetry')
     if 'exploration' in status:
         require(number(status['exploration'],0,100),'Invalid exploration')
-    if status.get('map_id'):
-        require(status['map_id'] in store.profiles,'Unknown map',409)
+    if status.get('map_id') and status['map_id'] not in store.profiles:
+        with store.db() as db:
+            require(not status.get('game_id') and db.execute("SELECT 1 FROM calibration_jobs WHERE map_id=? AND device_id=? AND status IN ('assigned','scanning','submitted')",(status['map_id'],trainer)).fetchone(),'Unknown map',409)
     with store.db(True) as db:
         require(db.execute('UPDATE trainers SET seen=?,status=?,connected=1 WHERE id=? AND session=?',
              (time.time(),json.dumps(status),trainer,session)).rowcount,'Stale session',401)
@@ -96,7 +97,8 @@ def heartbeat(store,trainer,session,data):
     with store.db() as db:
         joined=db.execute('SELECT map_id FROM sessions WHERE id=?',(session,)).fetchone()
         sweep_rev=current_revision(db,joined['map_id']) if joined and joined['map_id'] else None
-    return {'ok':True,'commands':commands,'pending_commands':commands,'server_time':utc(),
+    from .calibration import jobs
+    return {'ok':True,'calibration_assignments':jobs(store,trainer),'commands':commands,'pending_commands':commands,'server_time':utc(),
             'sweep_assignments':assignments(store,trainer),'current_sweep_revision':sweep_rev}
 
 
@@ -158,11 +160,13 @@ def summary(store):
             if cmd['status'] in ('pending','received') and cmd['expires_at']<utc():
                 cmd['status']='timed out'
     maps=[]
-    for mid,cfg in store.profiles.items():
+    for mid,cfg in list(store.profiles.items()):
         model=store.current(mid)
         k=json.loads(store.artifact(model,'knowledge'))
         maps.append(dict(map_id=mid,mode=cfg['spec']['mode'],hero=cfg['spec']['hero'],model=model,
                    slots=cfg['spec']['slots'],scores=k.get('score_log',[]),towers=k.get('type_eff',{}),
                    spots=k.get('slot_eff',{}),builds=k.get('build_eff',{})))
-    return dict(maps=maps,requests=requests,history=history,trainers=trainers,games=games,held=held,models=models,totals=totals,audit=audit_log,
+    from .calibration import jobs, model_compatible
+    for model in models: model['compatible']=model_compatible(store,model)
+    return dict(calibrations=jobs(store),maps=maps,requests=requests,history=history,trainers=trainers,games=games,held=held,models=models,totals=totals,audit=audit_log,
                 commands=commands,queue=queue,server_time=utc())

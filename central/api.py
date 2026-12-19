@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiohttp import web, WSMsgType
 
-from . import operator, enrollment, sweeps
+from . import operator, enrollment, sweeps, calibration
 from .packets import MIB, Problem, decode, encode, identifier, require, sha, uid, utc
 from .storage import ROOT, audit
 from .training import rollback, train_one
@@ -236,6 +236,33 @@ def build(store,admin_token,worker=True,discord_config=None):
             result=await asyncio.to_thread(sweeps.submit,store,jid,device,data)
         return JS(result)
 
+    @routes.get(API+'/calibrations/assignments')
+    async def calibration_assignments(r):
+        device,_=auth(r)
+        return JS(await asyncio.to_thread(calibration.jobs,store,device))
+
+    @routes.get(API+'/calibrations/{jid}')
+    async def calibration_status(r):
+        device,_=auth(r)
+        return JS(await asyncio.to_thread(calibration.status,store,r.match_info['jid'],device))
+
+    @routes.post(API+'/calibrations/{jid}/claim')
+    @routes.post(API+'/calibrations/{jid}/submit')
+    @routes.post(API+'/calibrations/{jid}/fail')
+    async def calibration_action(r):
+        data=await body(r)
+        device,session=auth(r,body_data=data)
+        jid=r.match_info['jid'];action=r.path.rsplit('/',1)[-1]
+        if action=='claim': result=await asyncio.to_thread(calibration.claim,store,jid,device,session,data.get('prepared'))
+        elif action=='fail': result=await asyncio.to_thread(calibration.fail,store,jid,device,data.get('reason'))
+        else: result=await asyncio.to_thread(calibration.submit,store,jid,device,session,data)
+        return JS(result)
+
+    @routes.get('/admin/calibrations/{jid}')
+    async def calibration_preview(r):
+        admin(r)
+        return JS(await asyncio.to_thread(calibration.preview,store,r.match_info['jid']))
+
     @routes.get('/admin/maps/{mid}/sweeps')
     async def map_sweeps(r):
         admin(r)
@@ -253,11 +280,15 @@ def build(store,admin_token,worker=True,discord_config=None):
     @routes.get(API+'/models/manifest')
     async def latest(r):
         auth(r)
-        mid=profile(r.query,404)
-        model=store.current(mid)
-        url=API+'/models/'+model['id']
-        return JS({**model,'model_id':model['id'],'download_url':url,'knowledge_url':url+'/knowledge',
-            **store.profiles[mid]['fingerprint_body'],'spec':store.profiles[mid]['spec'],'fingerprint':store.profiles[mid]['fingerprint']})
+        def snapshot():
+            with store.layout_lock:
+                mid=profile(r.query,404)
+                model=store.current(mid)
+                cfg=store.profiles[mid]
+                url=API+'/models/'+model['id']
+                return {**model,'model_id':model['id'],'download_url':url,'knowledge_url':url+'/knowledge',
+                    **cfg['fingerprint_body'],'spec':cfg['spec'],'fingerprint':cfg['fingerprint']}
+        return JS(await asyncio.to_thread(snapshot))
 
     @routes.get(API+'/models/latest')
     @routes.get(API+'/models/{vid}')
@@ -265,16 +296,21 @@ def build(store,admin_token,worker=True,discord_config=None):
     @routes.get(API+'/knowledge/latest')
     async def download(r):
         _,session=auth(r)
-        with store.db() as db:
-            pinned=db.execute('SELECT * FROM sessions WHERE cursor=1 AND id=?',(session,)).fetchone()
-        mid=profile(r.query,404)
-        if 'vid' in r.match_info:
-            m=store.model(r.match_info['vid'])
-            require(m['map_id']==mid,'Model belongs to another profile',404)
-        elif pinned and pinned['pinned'] and pinned['map_id']==mid:
-            m=store.model(pinned['pinned'])
-        else:
-            m=store.current(mid)
+        def snapshot():
+            with store.layout_lock:
+                with store.db() as db:
+                    pinned=db.execute('SELECT * FROM sessions WHERE cursor=1 AND id=?',(session,)).fetchone()
+                mid=profile(r.query,404)
+                if 'vid' in r.match_info:
+                    m=store.model(r.match_info['vid'])
+                    require(m['map_id']==mid,'Model belongs to another profile',404)
+                elif pinned and pinned['pinned'] and pinned['map_id']==mid:
+                    m=store.model(pinned['pinned'])
+                else:
+                    m=store.current(mid)
+                require(calibration.model_compatible(store,m),'Model belongs to a previous slot layout',404)
+                return m
+        m=await asyncio.to_thread(snapshot)
         is_model='knowledge' not in r.path
         data=await asyncio.to_thread(store.artifact,m,'models' if is_model else 'knowledge')
         return web.Response(body=data,content_type='application/octet-stream' if is_model else 'application/json',
@@ -286,7 +322,7 @@ def build(store,admin_token,worker=True,discord_config=None):
         data=await body(r)
         device,session=auth(r,body_data=data)
         if 'maps' in data:
-            return JS(enrollment.cursor_inventory(store,device,session,data))
+            return JS(await asyncio.to_thread(enrollment.cursor_inventory,store,device,session,data))
         ans={'missing_games':[],'missing_legacy':[],'conflicts':[],'known':[],'already_stored':[]}
         with store.db() as db:
             for group in ('games','legacy'):
@@ -320,7 +356,11 @@ def build(store,admin_token,worker=True,discord_config=None):
         mid=profile(o)
         vid=identifier(o.get('model_id'))
         gid=identifier(o.get('game_id'))
-        require(store.model(vid)['map_id']==mid,'Model belongs to another map',409)
+        require(o.get('calibration') is not True and o.get('calibration_job_id') is None,'Calibration is not training data',409)
+        model=store.model(vid)
+        require(model['map_id']==mid and calibration.model_compatible(store,model),'Model belongs to another map or layout',409)
+        with store.db() as db:
+            require(not db.execute("SELECT 1 FROM calibration_jobs WHERE device_id=? AND status='scanning'",(device,)).fetchone(),'Calibration in progress, no gameplay',409)
         with store.db(True) as db:
             db.execute('INSERT OR IGNORE INTO starts VALUES(?,?,?,?,?)',(gid,device,mid,vid,utc()))
             existing=db.execute('SELECT * FROM starts WHERE game_id=?',(gid,)).fetchone()
@@ -373,6 +413,16 @@ def build(store,admin_token,worker=True,discord_config=None):
         data=await body(r)
         action=r.match_info['action']
         target=data.get('id')
+        if action.startswith('calibration_'):
+            async with admin_lock:
+                if action=='calibration_request':
+                    result=await asyncio.to_thread(calibration.request,store,data.get('map_id'),target,data.get('prepared'),data.get('weights'),data.get('reason'))
+                elif action=='calibration_regenerate':
+                    result=await asyncio.to_thread(calibration.regenerate,store,target,data.get('weights'))
+                else:
+                    require(action in ('calibration_approve','calibration_reject','calibration_cancel'),'Unknown calibration operation')
+                    result=await asyncio.to_thread(calibration.review,store,target,action[12:],data.get('reason'))
+            return JS(result)
         if action.startswith('sweep_'):
             async with admin_lock:
                 if action=='sweep_request':
@@ -410,7 +460,7 @@ def build(store,admin_token,worker=True,discord_config=None):
             async with admin_lock:
                 await asyncio.to_thread(rollback,store,target)
             return JS({'ok':True})
-        store.review(action,target,data.get('reason',''))
+        await asyncio.to_thread(store.review,action,target,data.get('reason',''))
         wake.set()
         return JS({'ok':True})
 

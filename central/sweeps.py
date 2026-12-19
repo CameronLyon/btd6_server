@@ -3,7 +3,7 @@ import base64
 import copy
 import json
 from .packets import encode, decode, sha, require, identifier, uid, utc
-from .storage import audit
+from .storage import audit, serialized
 
 def _read(store,mid,db,revision=None):
     root=store.folder(mid)
@@ -29,9 +29,13 @@ def current_revision(db,mid):
     return db.execute('SELECT coalesce(max(revision),1) FROM sweep_revisions WHERE map_id=?',(mid,)).fetchone()[0]
 
 
+@serialized
 def geometry_packet(store,mid,revision=None):
     rev,geo=active(store,mid,revision)
     cfg=store.profiles[mid]
+    with store.db() as db:
+        layout=db.execute('SELECT first_sweep_revision FROM layout_profiles WHERE map_id=?',(mid,)).fetchone()
+    require(not layout or rev>=layout[0],'Sweep belongs to a previous slot layout',409)
     x,y,x1,y1=geo['field']
     spec=cfg['spec']
     return encode({'spec':spec,'fingerprint':cfg['fingerprint'],'geometry':geo,
@@ -119,6 +123,7 @@ def _reason(value):
 
 
 def _available(db,mid):
+    require(not db.execute("SELECT 1 FROM calibration_jobs WHERE map_id=? AND status IN ('assigned','scanning','submitted')",(mid,)).fetchone(),'Resolve the existing calibration first',409)
     require(not db.execute("SELECT 1 FROM sweep_jobs WHERE map_id=? AND status IN ('assigned','scanning','submitted')",(mid,)).fetchone(),
             'Resolve the existing sweep for this map first',409)
 
@@ -129,6 +134,7 @@ def request(store,mid,device,reason):
     reason=_reason(reason)
     with store.db(True) as db:
         _available(db,mid)
+        require(not db.execute("SELECT 1 FROM calibration_jobs WHERE device_id=? AND status IN ('assigned','scanning','submitted')",(device,)).fetchone(),'Trainer already assigned to full calibration',409)
         t=db.execute('SELECT t.*,c.revoked FROM trainers t JOIN credentials c ON c.owner=t.id WHERE t.id=?',(device,)).fetchone()
         require(t and not t['revoked'] and not t['held'],'Choose an approved trainer not on hold',409)
         jid=uid()
@@ -267,6 +273,7 @@ def review(store,jid,action,reason):
         return _public(_job(db,jid))
 
 
+@serialized
 def dashboard(store,mid):
     root=store.folder(mid)
     cfg=store.profiles[mid]
@@ -275,6 +282,7 @@ def dashboard(store,mid):
         rows=db.execute('SELECT * FROM sweep_jobs WHERE map_id=? ORDER BY rowid DESC LIMIT 60',(mid,)).fetchall()
         history=[dict(revision=1,sha256=cfg['spec']['geometry_sha256'],created=geo['canonical'].get('made'),reason='Original seed geometry')]
         history.extend(dict(r) for r in db.execute('SELECT revision,sha256,job_id,created,reason FROM sweep_revisions WHERE map_id=? ORDER BY revision',(mid,)))
+        if len(history)>1 and history[1]['revision']==1:history.pop(0)
         pending=next((r for r in rows if r['status']=='submitted'),None)
         candidate=decode(pending['candidate']) if pending else None
     jpg=(root/'geometry/reference.jpg').read_bytes()
@@ -291,6 +299,9 @@ def dashboard(store,mid):
 def game_flags(db,mid,meta):
     rev=meta.get('sweep_revision')
     current=current_revision(db,mid)
+    layout=db.execute('SELECT first_sweep_revision FROM layout_profiles WHERE map_id=?',(mid,)).fetchone()
+    if layout and (type(rev) is not int or rev<layout[0]):
+        return ['Sweep revision belongs to a previous layout']
     if rev is None:
         # Original clients used revision one implicitly. After a changed sweep,
         # don't silently learn from a trainer unable to attest its frozen terrain.
