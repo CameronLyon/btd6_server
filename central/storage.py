@@ -49,6 +49,19 @@ CREATE TABLE IF NOT EXISTS audit (
  created TEXT, actor TEXT, subject TEXT, action TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS transitions (
  map_id TEXT, digest TEXT, PRIMARY KEY(map_id,digest)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sweep_jobs (
+ id TEXT PRIMARY KEY, map_id TEXT NOT NULL, device_id TEXT, base_revision INTEGER NOT NULL,
+ status TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL, reason TEXT NOT NULL,
+ candidate BLOB, sha256 TEXT, payload_sha256 TEXT, source TEXT, changed_cells INTEGER,
+ decision TEXT, published_revision INTEGER);
+CREATE INDEX IF NOT EXISTS sweep_device ON sweep_jobs(device_id,status);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_sweep ON sweep_jobs(map_id)
+ WHERE status IN ('assigned','scanning','submitted');
+CREATE TABLE IF NOT EXISTS sweep_revisions (
+ map_id TEXT NOT NULL, revision INTEGER NOT NULL, geometry BLOB NOT NULL, sha256 TEXT NOT NULL,
+ job_id TEXT NOT NULL, created TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(map_id,revision));
+CREATE TABLE IF NOT EXISTS sweep_game_meta (
+ game_id TEXT PRIMARY KEY, sweep_revision INTEGER, alignment_verified INTEGER);
 """
 
 
@@ -237,6 +250,8 @@ class Store:
                 require(ref.exists() and sha(ref.read_bytes())==digest,'Archive needs recovery',503)
                 return self.receipt(old,duplicate=True),200
             if not p['legacy']:
+                from .sweeps import game_flags
+                flags.extend(game_flags(db,mid,m))
                 source=db.execute('SELECT sha256 FROM models WHERE map_id=? AND id=?',(mid,vid)).fetchone()
                 require(source and (not m.get('model_sha256') or source['sha256']==m['model_sha256']),
                         'Unknown model for map or wrong model hash',409)
@@ -256,6 +271,12 @@ class Store:
                        (gid,trainer,mid,model,digest,p['content'],r_hash,state,json.dumps(flags),
                         result['outcome'],result['rounds_done'],result['total_reward'],samples,utc(),
                         None,json.dumps(p['diag'])[:2500],int(p['legacy'])))
+            if not p['legacy']:
+                rev=m.get('sweep_revision')
+                verified=m.get('alignment_verified')
+                db.execute('INSERT INTO sweep_game_meta VALUES(?,?,?)',
+                           (gid,rev if type(rev) is int and 0<rev<=999999999 else None,
+                            int(verified) if type(verified) is bool else None))
             audit(db,trainer,gid,state,', '.join(flags))
             return self.receipt(db.execute('SELECT * FROM games WHERE game_id=?',(gid,)).fetchone(),newly_queued=True),201
 

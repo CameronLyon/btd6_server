@@ -53,7 +53,7 @@ class TrainerTransport(unittest.IsolatedAsyncioTestCase):
             r=await client.post('/admin/'+route,json=kwargs,headers={'Authorization':'Bearer test-admin'})
             self.assertEqual(r.status,200,await r.text())
             return await r.json()
-        self.assertEqual(await asyncio.to_thread(d.bootstrap),'auth_failed')
+        self.assertEqual(await asyncio.to_thread(d.bootstrap),'pending_approval')
         tid=d.identity['device_id']
         await admin('approve',id=tid)
         d=make()

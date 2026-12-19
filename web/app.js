@@ -1,9 +1,11 @@
 'use strict';
 const $=s=>document.getElementById(s);
 let key=sessionStorage.getItem('serverKey')||'', data, map, tab='Overview', toastTimer, busy=false;
+let sweepData=null,mapLoading=false,sweepPreview=false,sweepTerrain=true,sweepSlots=true,sweepTrainer='';
 const icons={
  Overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
  Trainers:'M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2',
+ Maps:'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16',
  Games:'M4 5h16v15H4zM4 10h16M9 10v10M7 3v4M17 3v4',
  Knowledge:'M4 19V9l6-4 5 2 5-3v12l-5 3-5-2-6 2zM10 5v12M15 7v12',
  Models:'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
@@ -87,13 +89,94 @@ function trainer(t){
  (command?'<p>Last request · '+pretty(command.action)+' · '+h(command.status)+' '+h(command.reason)+'</p>':'')+
  '<div class="actions">'+btn(t.held?'unhold':'hold',t.held?'Unhold data':'Hold new data',t.id)+btn('revoke','Revoke token',t.id,'red')+'</div></article>';
 }
+function mapsView(){
+ const d=sweepData;
+ if(!d||d.map_id!==map.map_id)return card('Canonical map','Loading terrain and reference image…','');
+ const candidate=sweepPreview&&d.candidate, stats=candidate?d.candidate_stats:d.stats;
+ const active=d.jobs.find(j=>['assigned','scanning','submitted'].includes(j.status));
+ const eligible=data.trainers.filter(t=>!t.held);
+ if(!eligible.some(t=>t.id===sweepTrainer))sweepTrainer=eligible[0]?.id||'';
+ const select='<select id="sweepTrainer" aria-label="Trainer for sweeping">'+eligible.map(t=>'<option value="'+h(t.id)+'" '+(t.id===sweepTrainer?'selected':'')+'>'+h(t.name)+(t.online?'':' (offline)')+'</option>').join('')+'</select>';
+ const preview='<div class="map-tools"><div class="actions">'+btn('sweep_active','Published terrain','','',!candidate)+btn('sweep_preview','Proposed terrain','','',!d.candidate||!!candidate)+
+   btn('sweep_terrain',sweepTerrain?'Hide terrain':'Show terrain')+btn('sweep_slots',sweepSlots?'Hide slots':'Show slots')+'</div>'+
+   '<div class="map-legend"><span><i class="land"></i>Land</span><span><i class="water"></i>Water</span><span><i class="blocked"></i>Unplaceable / unverified</span><span><i class="slot"></i>Canonical slot</span></div></div>'+
+   '<canvas id="mapCanvas" class="map-canvas" width="960" height="600" aria-label="Map reference with sampled terrain and numbered slots"></canvas>'+
+   '<div class="map-counts"><span><b>'+fmt(stats.land)+'</b> land</span><span><b>'+fmt(stats.water)+'</b> water</span><span><b>'+fmt(stats.unplaceable)+'</b> other</span><span><b>'+d.slots.length+'</b> fixed slots</span></div>';
+ const actions='<p>Assign one approved trainer to sweep the empty map at a safe game boundary. Existing canonical slot coordinates and the model fingerprint stay fixed.</p>'+
+   '<div class="actions">'+(eligible.length?select:'<small>No eligible trainers</small>')+
+   btn('sweep_request','Request sweep','','primary',!eligible.length||!!active)+
+   btn('sweep_import','Import sweep JSON','','',!!active)+'</div>'+
+   (active?'<p>'+pill(pretty(active.status),active.status==='submitted'?'hold':'on')+' '+h(active.device_id?(data.trainers.find(t=>t.id===active.device_id)?.name||active.device_id):'Operator import')+' &nbsp; '+h(active.reason)+'</p>':'<p>No sweep awaiting action.</p>')+
+   (active?.status==='submitted'?'<p><strong>'+fmt(active.changed_cells)+' changed grid cells</strong> · '+h(active.source)+'</p><div class="actions">'+btn('sweep_preview','Preview proposal')+btn('sweep_approve','Publish terrain',active.id,'primary')+btn('sweep_reject','Reject',active.id,'red')+'</div>':
+    active?'<div class="actions">'+btn('sweep_cancel','Cancel assignment',active.id,'red')+'</div>':'');
+ const align=data.trainers.filter(t=>t.status.map_id===d.map_id).map(t=>{
+   const s=t.status, reports=s.sweep_revision!=null, match=reports&&Number(s.sweep_revision)===d.sweep_revision&&Number(s.map_revision)===d.map_revision;
+   return [h(t.name),pill(t.online?'Online':'Offline',t.online?'on':''),reports?fmt(s.sweep_revision):'Not reported',pill(match&&s.alignment_status==='verified'?'Verified (trainer report)':reports&&!match?'Revision differs':(s.alignment_status||'Not verified'),match&&s.alignment_status==='verified'?'on':'hold'),fmt(s.alignment_rms),fmt(s.disabled_slots)];
+ });
+ return '<div class="split map-split"><article>'+head(candidate?'Proposed terrain':'Published terrain','Layout revision '+d.map_revision+' · Terrain sweep '+(candidate?'proposal (unpublished)':'v'+d.sweep_revision))+preview+'</article><article>'+head('Sweep management','Review before publishing')+actions+'</article></div>'+
+   card('Trainer alignment','A matching fingerprint alone does not prove correct screen alignment.',table(['Trainer','Link','Sweep revision','Alignment','RMS px','Disabled slots'],align))+
+   card('Sweep history','Published terrain revisions are immutable; layout and learned weights are unchanged.',table(['Sweep','Published','Reason','Geometry hash'],[...d.history].reverse().map(r=>['v'+r.revision,r.created?time(r.created):'-',h(r.reason),short(r.sha256)])))+
+   card('Assignments and submissions','Proposed or rejected data never changes live terrain.',table(['Requested','Trainer','Base','Status','Changed cells','Details'],d.jobs.map(j=>[time(j.created),h(j.device_id?(data.trainers.find(t=>t.id===j.device_id)?.name||j.device_id):'Operator import'),'v'+j.base_revision,pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),fmt(j.changed_cells),h(j.decision||j.source||j.reason)])));
+}
+function paintMap(){
+ const canvas=$('mapCanvas'),d=sweepData;if(!canvas||!d)return;
+ const scan=sweepPreview&&d.candidate?d.candidate:d.scan;
+ const img=new Image();
+ img.onload=()=>{
+   if(!canvas.isConnected)return;
+   canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+   const c=canvas.getContext('2d');c.drawImage(img,0,0);
+   const sx=canvas.width/d.reference_screen.w, sy=canvas.height/d.reference_screen.h;
+   const [left,top]=d.field, dx=scan.step_x*sx,dy=scan.step_y*sy;
+   if(sweepTerrain){
+     for(let y=0;y<scan.land_grid.length;y++)for(let x=0;x<scan.land_grid[y].length;x++){
+       c.fillStyle=scan.land_grid[y][x]==='1'?'rgba(70,220,105,.37)':scan.water_grid[y][x]==='1'?'rgba(45,150,255,.45)':'rgba(160,43,53,.14)';
+       c.fillRect(left*sx+x*dx-dx/2,top*sy+y*dy-dy/2,dx,dy);
+     }
+   }
+   if(sweepSlots)for(const slot of d.slots){
+     const x=slot.xy[0]*sx,y=slot.xy[1]*sy,r=slot.large?11:9;
+     c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=slot.large?'#203b27':'#122d38';c.fill();c.lineWidth=1.5;
+     c.strokeStyle=slot.large?'#f7e29a':'#fff';c.stroke();c.font='bold 10px Segoe UI';c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fff';c.fillText(slot.id,x,y);
+   }
+ };
+ img.src=d.reference_image;
+}
+async function loadMap(){
+ if(tab!=='Maps'||!map||mapLoading)return;
+ const mid=map.map_id;mapLoading=true;
+ try{const result=await api('maps/'+encodeURIComponent(mid)+'/sweeps');
+   if(tab!=='Maps'||map.map_id!==mid)return;
+   sweepData=result;if(!result.candidate)sweepPreview=false;
+   $('content').innerHTML=mapsView();paintMap();
+ }catch(err){notify('Map data: '+err.message)}
+ finally{mapLoading=false}
+}
+function chooseSweepFile(mid){
+ const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;
+ document.body.append(input);
+ input.addEventListener('change',async()=>{
+   try{
+     const file=input.files[0];if(!file)return;
+     if(file.size>900000)throw Error('Sweep JSON exceeds the import size limit.');
+     const candidate=JSON.parse(await file.text());
+     ask('Import existing sweep','Confirm this was measured or transformed into the existing reference screen and uses the same slot layout. It will be held for review.','How did you verify the reference?',async reason=>{
+       await api('sweep_import',{map_id:mid,candidate,reason});notify('Sweep submitted for review.');
+       await loadMap();
+     });
+   }catch(err){notify(err.message)}finally{input.remove()}
+ },{once:true});
+ input.addEventListener('cancel',()=>input.remove(),{once:true});input.click();
+}
+
 function view(){
  const games=data.games.filter(g=>g.map_id===map.map_id);
  switch(tab){
  case 'Overview':return overview();
  case 'Trainers':return requests()+(data.trainers.length?'<div class="cards">'+data.trainers.map(trainer).join('')+'</div>':trainerList());
+ case 'Maps':return mapsView();
  case 'Games':return card('Game archive','Latest 150 submissions across the server, filtered by map',table(
- ['Received','Trainer','Outcome','Rounds','Reward','Samples','State','Game ID'],games.map(g=>[time(g.created),h(g.name),pretty(g.outcome),fmt(g.rounds_done),fmt(g.reward),fmt(g.samples),pill(g.state,g.state==='held'?'hold':''),short(g.game_id)])));
+ ['Received','Trainer','Outcome','Rounds','Reward','Samples','Sweep','State','Game ID'],games.map(g=>[time(g.created),h(g.name),pretty(g.outcome),fmt(g.rounds_done),fmt(g.reward),fmt(g.samples),g.sweep_revision?'v'+fmt(g.sweep_revision):'Unreported',pill(g.state,g.state==='held'?'hold':''),short(g.game_id)])));
  case 'Knowledge':return '<div class="split"><article>'+head('Tower performance','Smoothed efficiency and recorded observations')+
  table(['Tower','Efficiency','Samples'],ranking(map.towers).map(([name,[v,n]])=>[pretty(name),fmt(v),fmt(n)]))+'</article><article>'+head('Placement evidence','Best observed score per slot with at least 3 samples')+
  table(['Slot','Terrain','Tower','Score'],map.slots.map(slot=>{const top=Object.entries(map.spots).filter(([k,v])=>k.endsWith('|'+slot.id)&&v[1]>=3).sort((a,b)=>b[1][0]-a[1][0])[0];return [slot.id,h(slot.kind),pretty(top?.[0].split('|')[0]),fmt(top?.[1][0])]}))+'</article></div>';
@@ -114,7 +197,7 @@ function draw(){
  $('eyebrow').textContent=['Activity','Trainers','Irregularities'].includes(tab)?'Server   /   All maps':map.map_id.replaceAll('_',' ')+'   /   '+map.mode+'   /   '+map.hero;
  $('nav').innerHTML=Object.entries(icons).map(([s,d])=>'<button class="'+(tab===s?'active':'')+'" data-act="goto" data-id="'+s+'"><svg viewBox="0 0 24 24"><path d="'+d+'"/></svg>'+s+(s==='Irregularities'&&data.held.length?'<b>'+data.held.length+'</b>':'')+'</button>').join('');
  $('feed').textContent='Discord · '+(!data.discord.enabled?'Disabled':data.discord.connected?'Connected':'Disconnected');
- $('content').innerHTML=view();
+ $('content').innerHTML=view();if(tab==='Maps')paintMap();
 }
 async function refresh(){
  if(!key||busy)return;
@@ -123,14 +206,15 @@ async function refresh(){
  const result=await api('state');if(!key)return;data=result;
  $('login').hidden=true;$('shell').hidden=false;$('warning').hidden=true;
  $('connection').innerHTML='<span class="dot on"></span>Server online';
- if(!$('dialog').open&&!document.querySelector('button:active'))draw();
+ if(!$('dialog').open&&!document.querySelector('button:active')){draw();if(tab==='Maps')await loadMap();}
  }catch(e){$('warning').hidden=false;$('warning').textContent='Status unavailable. Display may be stale. '+e.message;
  $('connection').textContent='Server unavailable';$('loginError').textContent=e.message}
  finally{busy=false}
 }
-function signout(){sessionStorage.removeItem('serverKey');key='';data=null;$('gate').reset();$('shell').hidden=true;$('login').hidden=false;$('content').innerHTML='';$('dialog').close()}
+function signout(){sessionStorage.removeItem('serverKey');key='';data=null;sweepData=null;$('gate').reset();$('shell').hidden=true;$('login').hidden=false;$('content').innerHTML='';$('dialog').close()}
 $('gate').onsubmit=async e=>{e.preventDefault();key=$('token').value.trim();await refresh();if(data)sessionStorage.setItem('serverKey',key)};
-$('logout').onclick=signout;$('map').onchange=draw;
+$('logout').onclick=signout;$('map').onchange=()=>{sweepPreview=false;draw();loadMap()};
+document.addEventListener('change',e=>{if(e.target.id==='sweepTrainer')sweepTrainer=e.target.value});
 function ask(title,prompt,field,action,secret=false){
  const d=$('dialog'),input=$('field');
  $('caption').textContent=title;$('prompt').textContent=prompt;$('reason').textContent='';
@@ -148,8 +232,23 @@ $('invite').onclick=()=>ask('Add trainer','Issue one token per device. It binds 
 document.addEventListener('click',async e=>{
  const el=e.target.closest('button[data-act]');if(!el)return;
  const {act,id}=el.dataset;
- if(act==='goto'){tab=id;draw();window.scrollTo(0,0);return}
+ if(act==='goto'){tab=id;draw();if(tab==='Maps')loadMap();window.scrollTo(0,0);return}
  const submit=async (route,body)=>{const r=await api(route,body);notify(r.command_id?'Requested. Await trainer confirmation.':r.backup?'Backup saved · '+r.backup:'Request complete')};
+ if(act.startsWith('sweep_')){
+   if(act==='sweep_preview'||act==='sweep_active'){sweepPreview=act==='sweep_preview';draw();return}
+   if(act==='sweep_terrain'){sweepTerrain=!sweepTerrain;draw();return}
+   if(act==='sweep_slots'){sweepSlots=!sweepSlots;draw();return}
+   if(act==='sweep_import'){chooseSweepFile(map.map_id);return}
+   if(act==='sweep_request'){
+     const mid=map.map_id,trainer=sweepTrainer;
+     ask('Request map sweep','The assigned trainer must wait for an empty, idle map, then submit the sweep for review.','Reason',async reason=>{await submit(act,{id:trainer,map_id:mid,reason});await loadMap()});return
+   }
+   if(['sweep_approve','sweep_reject','sweep_cancel'].includes(act)){
+     ask({sweep_approve:'Publish terrain revision',sweep_reject:'Reject proposal',sweep_cancel:'Cancel request'}[act],
+       act==='sweep_approve'?'Publish only after reviewing the preview. All slot coordinates and existing model weights stay unchanged. Trainers adopt at the next game boundary.':'Record your decision. Existing published map geometry is unchanged.',
+       'Reason',async reason=>{await submit(act,{id,reason});sweepPreview=false;await loadMap()});return
+   }
+ }
  if(act==='historical'){
  const [mid,digest]=id.split(':');const m=data.maps.find(x=>x.map_id===mid);
  ask('Verify historical buffer','Only proceed if you verified '+mid+' / '+m.mode+' / '+m.hero+', all 32 slots, tower order and scoring. This creates a held import for separate review.','How did you verify compatibility?',reason=>submit(act,{map_id:mid,sha256:digest,reason}));return}

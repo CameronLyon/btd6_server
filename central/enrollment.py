@@ -74,10 +74,12 @@ def cursor_inventory(store,device,session,data):
                     upload.append(dict(kind='legacy_'+kind,map_id=mid,run=path[1],unknown_ancestry=True))
         m=dict(db.execute('SELECT models.* FROM models JOIN maps ON maps.current=models.id WHERE maps.id=?',(active,)).fetchone())
         db.execute('UPDATE sessions SET pinned=? WHERE id=?',(m['id'],session))
+        from .sweeps import current_revision
+        sweep_rev=current_revision(db,active)
     return dict(upload=upload,conflicts=conflicts,known=known,already_stored=known,
         models=[dict(map_id=active,model_id=m['id'],version=m['version'],sha256=m['sha256'],
                      fingerprint=store.profiles[active]['fingerprint'],schema='btd6ai-npz-1')],
-        knowledge=[dict(map_id=active,sha256=m['knowledge_sha256'],fingerprint=store.profiles[active]['fingerprint'])],geometry=[dict(map_id=active)])
+        knowledge=[dict(map_id=active,sha256=m['knowledge_sha256'],fingerprint=store.profiles[active]['fingerprint'])],geometry=[dict(map_id=active,sweep_revision=sweep_rev)])
 
 
 def historical_file(store,device,mid,kind,data):

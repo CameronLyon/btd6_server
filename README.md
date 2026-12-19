@@ -50,3 +50,32 @@ To add a map, supply a matching directory profiles/<map_id> with profile.json, v
 Run **Run_Tests.bat** or **python -B -m unittest discover -v**. The suite uses disposable databases. To also verify the trainer interface set BTD6_TRAINER to the trainer checkout containing btd6ai/dist. The integration test imports those Python modules without launching the game. No test connects to Discord.
 
 For an independent HTTP smoke test, use a disposable directory, issue a token with **python server.py --data demo-data --issue demo**, set BTD6_DEMO_TOKEN to that token and run **python server.py --data demo-data --port 18765**. In a second terminal run **python client_example.py --disposable** once. These synthetic samples must never be sent to a real learner.
+
+## Maps and canonical terrain sweeps
+
+Open **Maps** in the administrator dashboard and choose a provisioned map. The
+reference picture, color-coded sampled land/water/unplaceable cells, fixed slot
+numbers, trainer-reported alignment, assignment queue and revision history are
+visible. A sweep cannot run in the headless server: choose an approved trainer
+and **Request sweep**. Its client must implement the sweep contract below.
+It may finish its game first and must scan an empty, idle map. Cancel or review
+that one active job in the Maps tab. **Import sweep JSON** is also supported:
+upload the existing reference-space scan with the exact canonical slots/kinds,
+or a complete candidate envelope documented in docs/PROTOCOL.md. Confirm the
+reference provenance. Import is never immediate publication.
+
+Preview a submitted sweep and publish or reject with a reason. Publication
+commits an immutable terrain revision in SQLite, included in existing backups.
+It does not change the model, replay, hero, slot count, slot ordering or
+canonical reference. The original seed geometry remains on disk unchanged.
+Only terrain grids using the exact reference lattice and retaining every slot's
+terrain kind can be published. An unplaceable sample is not a classified
+obstacle/path cell. Changed slots, new maps or hero/mode variants still require
+a separately provisioned compatible profile or explicit migration.
+
+After publication clients fetch the new sweep at the next safe game boundary.
+A game using a verified older published sweep may finish and upload. A missing
+sweep revision after terrain revision 2, an unknown revision, or an explicitly
+unverified alignment is held rather than trained. Older v1 clients continue
+to work against the original revision, but the dashboard marks their alignment
+as unreported; update the trainer before relying on shared placements.

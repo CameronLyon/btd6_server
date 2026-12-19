@@ -168,6 +168,7 @@ def _parse(data, profiles, trainer, importing):
     if cursor:
         require(all(manifest.get(k)==m.get(k) for k in ['game_id','map_id','model_id','device_id','hero','mode','fingerprint']),
                 'Manifest and metadata differ')
+        require(all(k not in manifest or manifest[k]==m.get(k) for k in ('sweep_revision','alignment_verified')),'Manifest sweep metadata differs')
         require(manifest['files']=={k:{'sha256':sha(v),'bytes':len(v)} for k,v in files.items()},
                 'Member checksum or size mismatch')
     else:

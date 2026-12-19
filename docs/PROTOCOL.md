@@ -42,3 +42,74 @@ Command fields are command_id, trainer_id, session_id, operator_id, action, para
 ## Profile scope
 
 Production v1 maintains one provisioned fingerprint per map, with hero, mode, geometry revision, action/observation layout, and scoring in that fingerprint. Other fingerprints are rejected, rather than mixed into the replay. Future multiple-fingerprint storage needs a separate migration. No public trainer-side admin publication or command route exists; the root /admin/command is administrator-authenticated for the dashboard.
+
+## Canonical terrain sweeps (additive v1 extension)
+
+Two independent revisions are intentional. map_revision (also geometry
+response revision / X-Revision) identifies the fixed action layout and remains
+in the existing fingerprint. sweep_revision (X-Sweep-Revision) identifies
+terrain-only evidence in the fixed reference frame. Original sweep is 1.
+Approved terrain revisions do not change map_revision, fingerprint or weights.
+spec.geometry_sha256 is the immutable seed checksum; active_geometry_sha256
+is the canonical encoding hash of the returned nested geometry. X-Sha256 is the
+exact response byte hash and must be verified before parsing. The reference
+JPEG hash is geometry.reference_sha256 (also X-Sha256 on its route).
+GET /maps/{id}?sweep_revision=N optionally fetches a specific published
+revision; omit N for current. The inventory geometry entry and connect reply
+include sweep_revision. Heartbeat adds current_sweep_revision and
+sweep_assignments. Freeze validated geometry and weights for the entire game.
+Report map_revision, sweep_revision, alignment_status (verified / failed /
+waiting etc.), finite alignment_rms and disabled_slots (count) in heartbeat.
+Record sweep_revision and alignment_verified:true in metadata.json only after
+validating the actual runtime slot mapping and geometry. This attestation is
+not independently measured by the server. If sweep_revision is given but no
+verified alignment is attested, the game is held. Missing revision is tolerated
+for original revision 1 legacy clients; after publication of revision 2+
+those packets are held. Previously published older revision games with valid
+alignment are accepted, allowing in-progress games and offline caches.
+
+GET /sweeps/assignments -> {"assignments":[job,...]} for the authenticated
+device, or read heartbeat.sweep_assignments. Job fields include id (UUID),
+map_id, device_id, base_revision (terrain sweep), status, created, updated,
+reason, published_revision, sha256, decision, changed_cells, has_candidate.
+GET /sweeps/{id} returns that job to its assigned trainer even after review.
+POST /sweeps/{id}/claim, body device_id and session_id, returns the job in
+scanning state. Must have connected to the requested map; current heartbeat
+must be idle, not killed. Claim is idempotent. No game inputs while claiming.
+POST /sweeps/{id}/fail (same credentials, reason) records unsuccessful work.
+POST /sweeps/{id}/submit with credentials plus this JSON envelope:
+
+{
+ "map_id":"skull_tweak", "map_revision":1, "base_sweep_revision":1,
+ "fingerprint":"<exact existing profile hash>",
+ "reference_sha256":"<exact published reference JPEG hash>",
+ "reference_screen":{"w":2880,"h":1800},
+ "field":[60,117,2400,1733], "step_x":20, "step_y":20,
+ "water_scanned":true,
+ "land_grid":["<118 binary digits per row>", "... 81 rows total ..."],
+ "water_grid":["<same dimensions>", "..."],
+ "source":"<brief scan and alignment provenance>"
+}
+
+Use values from GET /maps/{id}: nested geometry.field (array),
+geometry.canonical.frame, geometry.scan.step_x/step_y, geometry.reference_sha256,
+top-level fingerprint/map_revision, and sweep_revision. Both masks must be
+binary string rows of exactly the original shape, no overlap. Submit only
+the completed probes transformed/resampled to the fixed reference grid.
+Every existing canonical slot's nearest lattice sample must retain its
+terrain kind. No changed slot IDs/locations or coordinate frame accepted.
+The reference image and original slot/aim metadata never change in this
+terrain-only workflow. Unplaceable includes unknown; do not invent data.
+HTTP 200 returns submitted job (not publication). Resend identical candidate
+under same ID if reply lost, even after approved/rejected; changed submission
+for same ID is 409. Credentials/session can change between retries. Wrong
+owner 403; stale/cancelled/incompatible 409; malformed masks 422. If validation
+fails, correct the candidate or report fail; never bypass or coerce slot identity.
+
+Operator assigns, imports, approves, rejects or cancels from Maps tab.
+No new Discord commands/buttons. Assignments survive reconnect/restart;
+one unresolved request/proposal per map. The client must only scan at a safe
+idle boundary, honor local stop/kill, check for cancellation, and not overwrite
+the currently approved geometry until the server publishes a revision. No
+arbitrary screenshots or model files in the sweep payload. 1 MiB JSON budget.
+New/unprovisioned maps and layout changes remain explicit profile migrations.

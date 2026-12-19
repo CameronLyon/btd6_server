@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiohttp import web, WSMsgType
 
-from . import operator, enrollment
+from . import operator, enrollment, sweeps
 from .packets import MIB, Problem, decode, encode, identifier, require, sha, uid, utc
 from .storage import ROOT, audit
 from .training import rollback, train_one
@@ -30,7 +30,7 @@ async def errors(request, handler):
         response=JS({'error':'Internal error. Check server log.'},status=500)
     if not response.prepared:
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
-          'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+          'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
           'Referrer-Policy':'no-referrer'})
     return response
 
@@ -120,7 +120,8 @@ def build(store,admin_token,worker=True,discord_config=None):
                     cfg=store.profiles[mid]
                     require(data.get('mode',cfg['spec']['mode'])==cfg['spec']['mode'],'Wrong mode',409)
                     answer.update(hero=cfg['spec']['hero'],hero_locked=True,map_id=mid,mode=cfg['spec']['mode'],
-                                  fingerprint=cfg['fingerprint'],map_revision=cfg['fingerprint_body']['map_revision'])
+                                  fingerprint=cfg['fingerprint'],map_revision=cfg['fingerprint_body']['map_revision'],
+                                  sweep_revision=sweeps.current_revision(db,mid))
                 db.execute('DELETE FROM sessions WHERE id IN (SELECT session FROM trainers WHERE id=?)',(device,))
                 db.execute('INSERT INTO sessions VALUES(?,?,NULL,?)',(session,mid,cursor))
                 answer['session_id']=session
@@ -202,22 +203,52 @@ def build(store,admin_token,worker=True,discord_config=None):
     async def geometry(r):
         auth(r)
         mid=r.match_info['mid']
-        path=store.folder(mid)/'geometry/geometry.json'
-        cfg=store.profiles[mid]
-        geo=decode(path.read_bytes())
-        x,y,x1,y1=geo['field']
-        payload=encode({'spec':cfg['spec'],'fingerprint':cfg['fingerprint'],'geometry':geo,
-                   **cfg['fingerprint_body'],'slots':[{**s,'i':s['id']} for s in cfg['spec']['slots']],
-                   'revision':cfg['fingerprint_body']['map_revision'],
-                   'reference_screen':geo['canonical']['frame'],'field':{'left':x,'top':y,'width':x1-x,'height':y1-y},
-                   'reference_url':API+'/maps/'+mid+'/reference'})
-        return web.Response(body=payload,content_type='application/json',headers={'X-Sha256':sha(payload),'X-Revision':str(cfg['fingerprint_body']['map_revision'])})
+        value=r.query.get('sweep_revision')
+        require(value is None or (value.isdigit() and value.isascii() and len(value)<=9 and int(value)>0),'Invalid sweep revision')
+        payload=await asyncio.to_thread(sweeps.geometry_packet,store,mid,int(value) if value else None)
+        decoded=decode(payload)
+        return web.Response(body=payload,content_type='application/json',headers={'X-Sha256':sha(payload),
+                   'X-Revision':str(decoded['revision']),'X-Sweep-Revision':str(decoded['sweep_revision'])})
+
+    @routes.get(API+'/sweeps/assignments')
+    async def sweep_assignments(r):
+        device,_=auth(r)
+        return JS({'assignments':await asyncio.to_thread(sweeps.assignments,store,device)})
+
+    @routes.get(API+'/sweeps/{jid}')
+    async def sweep_status(r):
+        device,_=auth(r)
+        return JS(await asyncio.to_thread(sweeps.job_status,store,r.match_info['jid'],device))
+
+    @routes.post(API+'/sweeps/{jid}/claim')
+    @routes.post(API+'/sweeps/{jid}/submit')
+    @routes.post(API+'/sweeps/{jid}/fail')
+    async def sweep_action(r):
+        data=await body(r)
+        device,session=auth(r,body_data=data)
+        jid=r.match_info['jid']
+        action=r.path.rsplit('/',1)[-1]
+        if action=='claim':
+            result=await asyncio.to_thread(sweeps.claim,store,jid,device,session)
+        elif action=='fail':
+            result=await asyncio.to_thread(sweeps.fail,store,jid,device,data.get('reason'))
+        else:
+            result=await asyncio.to_thread(sweeps.submit,store,jid,device,data)
+        return JS(result)
+
+    @routes.get('/admin/maps/{mid}/sweeps')
+    async def map_sweeps(r):
+        admin(r)
+        return JS(await asyncio.to_thread(sweeps.dashboard,store,r.match_info['mid']))
 
     @routes.get(API+'/maps/{mid}/reference')
     async def reference(r):
         auth(r)
         path=store.folder(r.match_info['mid'])/'geometry/reference.jpg'
-        return web.Response(body=path.read_bytes(),content_type='image/jpeg')
+        raw=path.read_bytes()
+        _,geo=await asyncio.to_thread(sweeps.active,store,r.match_info['mid'])
+        require(sha(raw)==geo['reference_sha256'],'Stored reference checksum failed',503)
+        return web.Response(body=raw,content_type='image/jpeg',headers={'X-Sha256':sha(raw)})
 
     @routes.get(API+'/models/manifest')
     async def latest(r):
@@ -342,6 +373,15 @@ def build(store,admin_token,worker=True,discord_config=None):
         data=await body(r)
         action=r.match_info['action']
         target=data.get('id')
+        if action.startswith('sweep_'):
+            async with admin_lock:
+                if action=='sweep_request':
+                    result=await asyncio.to_thread(sweeps.request,store,data.get('map_id'),target,data.get('reason'))
+                elif action=='sweep_import':
+                    result=await asyncio.to_thread(sweeps.import_scan,store,data.get('map_id'),data.get('candidate'),data.get('reason'))
+                else:
+                    result=await asyncio.to_thread(sweeps.review,store,target,action[6:],data.get('reason'))
+            return JS(result)
         if action=='historical':
             async with admin_lock:
                 answer=await asyncio.to_thread(enrollment.queue_history,store,data.get('map_id'),

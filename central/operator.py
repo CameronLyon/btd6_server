@@ -8,7 +8,8 @@ from .storage import audit
 
 ACTIONS={'stop','resume','skip_round','kill_switch','sync','exploration'}
 ALLOWED={'status','game_id','map_id','model_id','round','lives','money','exploration','pending_uploads',
-         'task','error','kill_latched','calibration','reward','elapsed','tower_count','paused','sync_state'}
+         'task','error','kill_latched','calibration','reward','elapsed','tower_count','paused','sync_state',
+         'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots'}
 
 
 def online(t):
@@ -72,7 +73,12 @@ def heartbeat(store,trainer,session,data):
         require(db.execute('UPDATE trainers SET seen=?,status=?,connected=1 WHERE id=? AND session=?',
              (time.time(),json.dumps(status),trainer,session)).rowcount,'Stale session',401)
     commands=pending(store,trainer,session)
-    return {'ok':True,'commands':commands,'pending_commands':commands,'server_time':utc()}
+    from .sweeps import assignments,current_revision
+    with store.db() as db:
+        joined=db.execute('SELECT map_id FROM sessions WHERE id=?',(session,)).fetchone()
+        sweep_rev=current_revision(db,joined['map_id']) if joined and joined['map_id'] else None
+    return {'ok':True,'commands':commands,'pending_commands':commands,'server_time':utc(),
+            'sweep_assignments':assignments(store,trainer),'current_sweep_revision':sweep_rev}
 
 
 def pending(store,trainer,session):
@@ -109,9 +115,9 @@ def summary(store):
         requests=data('SELECT device_id,name,requested FROM applicants')
         history=data('SELECT * FROM history_files ORDER BY rowid DESC LIMIT 100')
         trainers=[public_trainer(t) for t in db.execute('SELECT * FROM trainers ORDER BY name')]
-        games=data("""SELECT g.*,t.name FROM games g JOIN trainers t ON g.trainer_id=t.id
+        games=data("""SELECT g.*,t.name,sm.sweep_revision,sm.alignment_verified FROM games g JOIN trainers t ON g.trainer_id=t.id LEFT JOIN sweep_game_meta sm ON sm.game_id=g.game_id
                     ORDER BY g.rowid DESC LIMIT 150""")
-        held=data("""SELECT g.*,t.name FROM games g JOIN trainers t ON g.trainer_id=t.id
+        held=data("""SELECT g.*,t.name,sm.sweep_revision,sm.alignment_verified FROM games g JOIN trainers t ON g.trainer_id=t.id LEFT JOIN sweep_game_meta sm ON sm.game_id=g.game_id
                      WHERE state='held' ORDER BY g.rowid DESC""")
         for g in games+held:
             g['evidence']=json.loads(g['evidence'])
