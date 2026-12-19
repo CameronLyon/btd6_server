@@ -106,7 +106,7 @@ for same ID is 409. Credentials/session can change between retries. Wrong
 owner 403; stale/cancelled/incompatible 409; malformed masks 422. If validation
 fails, correct the candidate or report fail; never bypass or coerce slot identity.
 
-Operator assigns, imports, approves, rejects or cancels from Maps tab.
+Legacy terrain-only routes remain for older clients; the Maps dashboard now only assigns/regenerates/publishes full calibrations. Unresolved legacy jobs may be dismissed there.
 No new Discord commands/buttons. Assignments survive reconnect/restart;
 one unresolved request/proposal per map. The client must only scan at a safe
 idle boundary, honor local stop/kill, check for cancellation, and not overwrite
@@ -117,12 +117,12 @@ New/unprovisioned maps and layout changes remain explicit profile migrations.
 ## Operator-prepared full calibration, fixed 64 slots (additive v1)
 
 Use idle connection with map_id omitted/null for a not-yet-provisioned map.
-GET /api/v1/calibrations/assignments or heartbeat.calibration_assignments returns
-active assignments: id, map_id, device_id, base_fingerprint (null for new),
+GET /api/v1/calibrations/assignments returns {"assignments":[...]};
+heartbeat.calibration_assignments is the array itself. Both list active assigned/scanning jobs: id, map_id, device_id, base_fingerprint (null for new),
 base_revision (0 for new), status, weights, slot_count=64. Do not use normal
 game-start or uploads for this challenge. Claim POST /api/v1/calibrations/{id}/claim
 with prepared=true only after explicit local confirmation. POST .../fail with
-reason; GET .../{id} retrieves status/cancellation. POST .../submit with immutable
+reason; GET .../{id} retrieves status/cancellation. Heartbeat with calibration_job_id returns calibration_status (that device's matching job or null), including submitted and terminal states. A terminal unknown-map job on idle heartbeat is normalized to no map; arbitrary unknown maps or games there are still rejected. Omit calibration_job_id/phase when playing normal games. Optional calibration_detail is short diagnostic telemetry. POST .../submit with immutable
 JSON (see integration handoff). Existing map uses its canonical reference frame,
 field, step_x/y and reference SHA. New map provides a bounded full-frame JPEG
 (reference_jpeg base64 <=400000 decoded bytes, matching aspect and SHA), canonical
@@ -137,10 +137,10 @@ retries under same ID are idempotent. The server trusts operator/registration
 attestation and checks grid plausibility, not actual BTD6 challenge rules.
 
 Admin request POST /admin/calibration_request: {map_id,id:device_id,prepared:true,
-weights:{proximity:35,coverage:30,dispersion:25,clearance:10},reason}. Preview GET
+weights:{proximity:35,coverage:30,dispersion:25,clearance:10}}. Preview GET
 /admin/calibrations/{id}; regenerate POST /admin/calibration_regenerate {id,weights};
 approve/reject/cancel via /admin/calibration_approve, calibration_reject,
-calibration_cancel {id,reason}. Preview includes geometry.scan.canonical_slots,
+calibration_cancel {id}. Operator reason is optional on all full-calibration admin operations; audit text is generated automatically. Trainer failure reason is still required. Preview includes geometry.scan.canonical_slots,
 track_grid, dartling_spot, slot_aim. Server fixes 64 slots (not configurable).
 For already expanded maps, regenerate preserves all 64; weights only change
 selection of newly added positions, never learned coordinates.

@@ -1,8 +1,8 @@
 'use strict';
 const $=s=>document.getElementById(s);
 let key=sessionStorage.getItem('serverKey')||'', data, map, tab='Overview', toastTimer, busy=false;
-let calPreview=null,calDraft={map_id:'',trainer:'',prepared:false,proximity:35,coverage:30,dispersion:25,clearance:10,reason:''};
-let sweepData=null,mapLoading=false,sweepPreview=false,sweepTerrain=true,sweepSlots=true,sweepTrainer='';
+let calPreview=null,calDraft={map_id:'',trainer:'',prepared:false,proximity:35,coverage:30,dispersion:25,clearance:10};
+let sweepData=null,mapLoading=false,sweepTerrain=true,sweepSlots=true;
 const icons={
  Overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
  Trainers:'M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2',
@@ -93,23 +93,38 @@ function trainer(t){
 
 function calWeights(){return Object.fromEntries(['proximity','coverage','dispersion','clearance'].map(k=>[k,Number(calDraft[k])]))}
 function rememberCal(e){const k=e.target.dataset?.cal;if(k)calDraft[k]=e.target.type==='checkbox'?e.target.checked:e.target.value}
+function mapEditing(){return tab==='Maps'&&document.activeElement?.matches('#content input,#content select')}
+function selectedCalTrainer(){return data.trainers.find(t=>!t.held&&t.online&&(!calDraft.trainer||t.id===calDraft.trainer))}
 function calibrationPanel(){
- const eligible=data.trainers.filter(t=>!t.held&&t.online);
- const d=calDraft;
+ const eligible=data.trainers.filter(t=>!t.held&&t.online),d=calDraft;
+ const selected=selectedCalTrainer();if(!d.trainer)d.trainer=selected?.id||'';
  const weights=['proximity','coverage','dispersion','clearance'].map(k=>'<label>'+pretty(k)+' <input type="number" min="0" max="100" step="1" data-cal="'+k+'" value="'+h(d[k])+'" class="weight-input"></label>').join(' ');
- const form='<p>Prepare the correct empty one-round challenge on the trainer (high lives/cash, slow blue or purple Bloons). The server assigns calibration only; it does not configure the game.</p>'+
-   '<div class="actions"><label>Map ID <input data-cal="map_id" placeholder="'+h(map.map_id)+'" value="'+h(d.map_id)+'"></label><label>Trainer <select data-cal="trainer">'+eligible.map(t=>'<option value="'+h(t.id)+'" '+(d.trainer===t.id?'selected':'')+'>'+h(t.name)+'</option>').join('')+'</select></label></div>'+
-   '<div class="actions">'+weights+'</div><div class="actions"><label><input type="checkbox" data-cal="prepared" '+(d.prepared?'checked':'')+'> Correct challenge prepared</label><label>Reason <input data-cal="reason" value="'+h(d.reason)+'"></label>'+btn('calibration_request','Request 64-slot calibration','','primary',!eligible.length)+'</div>';
- const rows=(data.calibrations||[]).map(j=>[h(j.map_id),h(data.trainers.find(t=>t.id===j.device_id)?.name||j.device_id),pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),h(j.decision||j.reason),
-   (j.has_proposal?btn('calibration_preview','Preview',j.id):'')+(j.status==='submitted'?btn('calibration_reject','Reject',j.id,'red'):['assigned','scanning'].includes(j.status)?btn('calibration_cancel','Cancel',j.id,'red'):'')]);
- const p=calPreview, g=p?.geometry;
- const proposal=g?card('Calibration preview','64 slots • orange track • green land • blue water • red Dartling target',
-   '<canvas id="calCanvas" class="map-canvas" width="960" height="600"></canvas><p>'+fmt(g.scan.track_frames)+' analyzed frames · '+fmt(g.scan.path_cells)+' track cells · '+g.scan.canonical_slots.length+' proposed slots</p>',
-   p.status==='submitted'?btn('calibration_regenerate','Regenerate with weights above',p.id)+btn('calibration_approve','Publish 64-slot configuration',p.id,'primary'):''):'';
- return card('Full map calibration','Fixed 64 slots. Preserve existing valid slot IDs; weights affect newly added sites.',form)+
-   card('Calibration jobs','New maps appear here before approval.',table(['Map','Trainer','Status','Details',''],rows))+proposal;
+ const legacy=(data.legacy_sweeps||[]);
+ const conflicts=legacy.length?'<div class="legacy-notice"><strong>Unfinished terrain-only assignments from the previous version</strong><p>Dismiss these to free their map or trainer for full calibration. Published map data is unchanged.</p>'+legacy.map(j=>'<div class="actions">'+h(j.map_id)+' · '+h(data.trainers.find(t=>t.id===j.device_id)?.name||'Operator')+' · '+pretty(j.status)+' '+btn('legacy_dismiss','Dismiss old '+(j.status==='submitted'?'proposal':'assignment'),j.id,'red')+'</div>').join('')+'</div>':'';
+ const form='<p>On the assigned trainer, open the correct empty custom challenge with infinite lives/cash and the slow purple or blue Bloon wave. The operator must start the scan on that PC.</p>'+
+   '<div class="actions"><label>Map ID <input data-cal="map_id" placeholder="'+h(map.map_id)+'" value="'+h(d.map_id)+'" aria-label="Map ID (leave blank for selected map)"></label><label>Trainer <select data-cal="trainer">'+(d.trainer&&!selected?'<option selected disabled>Previously selected trainer unavailable</option>':'')+(eligible.length?eligible.map(t=>'<option value="'+h(t.id)+'" '+(d.trainer===t.id?'selected':'')+'>'+h(t.name)+(t.status.game_id?' (playing)':t.status.kill_latched||t.status.paused?' (held)':' (idle)')+'</option>').join(''):'<option>No online trainers</option>')+'</select></label></div><small>Leave Map ID blank to calibrate the selected map, or enter a new map slug.</small>'+
+   '<div class="cal-weights"><strong>New-slot placement weights</strong><div class="actions">'+weights+'</div><small>Proximity to track, track coverage, spacing, and room for towers. Existing valid slots retain their IDs.</small></div>'+
+   '<div class="actions"><label><input type="checkbox" data-cal="prepared" '+(d.prepared?'checked':'')+'> Correct challenge is prepared</label>'+btn('calibration_request','Assign full calibration','','primary',!selected)+'</div>'+conflicts;
+ const rows=(data.calibrations||[]).map(j=>{
+   const t=data.trainers.find(t=>t.id===j.device_id),s=t?.status||{},active=['assigned','scanning'].includes(j.status);
+   const reported=s.calibration_job_id===j.id;
+   const details=j.decision||(active&&reported?(s.calibration_detail||s.calibration_phase||s.task):null)||(j.status==='assigned'?'Waiting for operator to press Scan':j.status==='scanning'?'Scanning; waiting for telemetry':j.status==='submitted'?'Ready for review':j.reason);
+   return [h(j.map_id),h(t?.name||j.device_id),pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),h(details),
+     (j.has_proposal?btn('calibration_preview','Preview',j.id):'')+(j.status==='submitted'?btn('calibration_reject','Reject',j.id,'red'):active?btn('calibration_cancel','Cancel',j.id,'red'):'')];
+ });
+ return card('Full map calibration','64 slots · Terrain, track, and Dartling aim',form)+
+   card('Calibrations','Assignments and submissions across all maps',table(['Map','Trainer','Status','Details',''],rows));
 }
-function mapsView(){return calibrationPanel()+terrainView()}
+function mapsView(){
+ const p=calPreview,g=p?.geometry,latest=(data.calibrations||[]).find(j=>j.id===p?.id);
+ if(latest&&p)p.status=latest.status;
+ const proposal=g?card('Calibration preview: '+h(p.map_id),
+   '64 slots · orange track · green land · blue water · red Dartling target',
+   '<canvas id="calCanvas" class="map-canvas" width="960" height="600"></canvas><p>'+fmt(g.scan.track_frames)+' analyzed frames · '+fmt(g.scan.path_cells)+' track cells · '+g.scan.canonical_slots.length+' proposed slots</p>',
+   '<div class="actions">'+btn('calibration_close','Back to published map')+
+   (p.status==='submitted'?btn('calibration_regenerate','Regenerate using weights above',p.id)+btn('calibration_approve','Publish 64-slot configuration',p.id,'primary'):'')+'</div>'):'';
+ return calibrationPanel()+(proposal||terrainView());
+}
 function paintCalibration(){
  const canvas=$('calCanvas'),p=calPreview,g=p?.geometry;if(!canvas||!g)return;
  const img=new Image();img.onload=()=>{
@@ -128,37 +143,25 @@ function paintCalibration(){
 
 function terrainView(){
  const d=sweepData;
- if(!d||d.map_id!==map.map_id)return card('Canonical map','Loading terrain and reference image…','');
- const candidate=sweepPreview&&d.candidate, stats=candidate?d.candidate_stats:d.stats;
- const active=d.jobs.find(j=>['assigned','scanning','submitted'].includes(j.status));
- const eligible=data.trainers.filter(t=>!t.held);
- if(!eligible.some(t=>t.id===sweepTrainer))sweepTrainer=eligible[0]?.id||'';
- const select='<select id="sweepTrainer" aria-label="Trainer for sweeping">'+eligible.map(t=>'<option value="'+h(t.id)+'" '+(t.id===sweepTrainer?'selected':'')+'>'+h(t.name)+(t.online?'':' (offline)')+'</option>').join('')+'</select>';
- const preview='<div class="map-tools"><div class="actions">'+btn('sweep_active','Published terrain','','',!candidate)+btn('sweep_preview','Proposed terrain','','',!d.candidate||!!candidate)+
-   btn('sweep_terrain',sweepTerrain?'Hide terrain':'Show terrain')+btn('sweep_slots',sweepSlots?'Hide slots':'Show slots')+'</div>'+
-   '<div class="map-legend"><span><i class="land"></i>Land</span><span><i class="water"></i>Water</span><span><i class="blocked"></i>Unplaceable / unverified</span><span><i class="slot"></i>Canonical slot</span></div></div>'+
-   '<canvas id="mapCanvas" class="map-canvas" width="960" height="600" aria-label="Map reference with sampled terrain and numbered slots"></canvas>'+
-   '<div class="map-counts"><span><b>'+fmt(stats.land)+'</b> land</span><span><b>'+fmt(stats.water)+'</b> water</span><span><b>'+fmt(stats.unplaceable)+'</b> other</span><span><b>'+d.slots.length+'</b> fixed slots</span></div>';
- const actions='<p>Assign one approved trainer to sweep the empty map at a safe game boundary. Existing canonical slot coordinates and the model fingerprint stay fixed.</p>'+
-   '<div class="actions">'+(eligible.length?select:'<small>No eligible trainers</small>')+
-   btn('sweep_request','Terrain-only sweep','','primary',!eligible.length||!!active)+
-   btn('sweep_import','Import sweep JSON','','',!!active)+'</div>'+
-   (active?'<p>'+pill(pretty(active.status),active.status==='submitted'?'hold':'on')+' '+h(active.device_id?(data.trainers.find(t=>t.id===active.device_id)?.name||active.device_id):'Operator import')+' &nbsp; '+h(active.reason)+'</p>':'<p>No sweep awaiting action.</p>')+
-   (active?.status==='submitted'?'<p><strong>'+fmt(active.changed_cells)+' changed grid cells</strong> · '+h(active.source)+'</p><div class="actions">'+btn('sweep_preview','Preview proposal')+btn('sweep_approve','Publish terrain',active.id,'primary')+btn('sweep_reject','Reject',active.id,'red')+'</div>':
-    active?'<div class="actions">'+btn('sweep_cancel','Cancel assignment',active.id,'red')+'</div>':'');
+ if(!d||d.map_id!==map.map_id)return card('Published map','Loading terrain and reference image.','');
+ const stats=d.stats,scan=d.scan;
+ const preview='<div class="map-tools"><div class="actions">'+btn('map_terrain',sweepTerrain?'Hide terrain':'Show terrain')+btn('map_slots',sweepSlots?'Hide slots':'Show slots')+'</div>'+
+   '<div class="map-legend"><span><i class="land"></i>Land</span><span><i class="water"></i>Water</span><span><i class="blocked"></i>Unplaceable / unverified</span><span><i class="slot"></i>Canonical slot</span><span><i class="track"></i>Track</span><span><i class="aim"></i>Dartling aim</span></div></div>'+
+   '<canvas id="mapCanvas" class="map-canvas" width="960" height="600" aria-label="Published map reference, numbered slots and track"></canvas>'+
+   '<div class="map-counts"><span><b>'+fmt(stats.land)+'</b> land</span><span><b>'+fmt(stats.water)+'</b> water</span><span><b>'+fmt(stats.unplaceable)+'</b> other</span><span><b>'+d.slots.length+'</b> fixed slots</span></div>'+
+   (!scan.track_grid?'<p>Track not calibrated yet. Assign a full calibration to generate the 64-slot layout and Dartling aim.</p>':'');
  const align=data.trainers.filter(t=>t.status.map_id===d.map_id).map(t=>{
-   const s=t.status, reports=s.sweep_revision!=null, match=reports&&Number(s.sweep_revision)===d.sweep_revision&&Number(s.map_revision)===d.map_revision;
+   const s=t.status,reports=s.sweep_revision!=null,match=reports&&Number(s.sweep_revision)===d.sweep_revision&&Number(s.map_revision)===d.map_revision;
    return [h(t.name),pill(t.online?'Online':'Offline',t.online?'on':''),reports?fmt(s.sweep_revision):'Not reported',pill(match&&s.alignment_status==='verified'?'Verified (trainer report)':reports&&!match?'Revision differs':(s.alignment_status||'Not verified'),match&&s.alignment_status==='verified'?'on':'hold'),fmt(s.alignment_rms),fmt(s.disabled_slots)];
  });
- return '<div class="split map-split"><article>'+head(candidate?'Proposed terrain':'Published terrain','Layout revision '+d.map_revision+' · Terrain sweep '+(candidate?'proposal (unpublished)':'v'+d.sweep_revision))+preview+'</article><article>'+head('Sweep management','Review before publishing')+actions+'</article></div>'+
-   card('Trainer alignment','A matching fingerprint alone does not prove correct screen alignment.',table(['Trainer','Link','Sweep revision','Alignment','RMS px','Disabled slots'],align))+
-   card('Sweep history','Published terrain revisions are immutable; layout and learned weights are unchanged.',table(['Sweep','Published','Reason','Geometry hash'],[...d.history].reverse().map(r=>['v'+r.revision,r.created?time(r.created):'-',h(r.reason),short(r.sha256)])))+
-   card('Assignments and submissions','Proposed or rejected data never changes live terrain.',table(['Requested','Trainer','Base','Status','Changed cells','Details'],d.jobs.map(j=>[time(j.created),h(j.device_id?(data.trainers.find(t=>t.id===j.device_id)?.name||j.device_id):'Operator import'),'v'+j.base_revision,pill(pretty(j.status),j.status==='published'?'on':j.status==='submitted'?'hold':''),fmt(j.changed_cells),h(j.decision||j.source||j.reason)])));
+ return card('Published map: '+pretty(d.map_id),'Layout revision '+d.map_revision+' · Terrain revision '+d.sweep_revision,preview)+
+   '<article class="full"><details><summary>Trainer screen alignment</summary>'+table(['Trainer','Link','Terrain revision','Alignment','RMS px','Disabled slots'],align)+'</details>'+
+   '<details><summary>Published calibration history</summary>'+table(['Revision','Published','Decision','Geometry hash'],[...d.history].reverse().map(r=>['v'+r.revision,r.created?time(r.created):'-',h(r.reason),short(r.sha256)]))+'</details></article>';
 }
 function paintMap(){
  paintCalibration();
  const canvas=$('mapCanvas'),d=sweepData;if(!canvas||!d)return;
- const scan=sweepPreview&&d.candidate?d.candidate:d.scan;
+ const scan=d.scan;
  const img=new Image();
  img.onload=()=>{
    if(!canvas.isConnected)return;
@@ -187,28 +190,11 @@ async function loadMap(){
  const mid=map.map_id;mapLoading=true;
  try{const result=await api('maps/'+encodeURIComponent(mid)+'/sweeps');
    if(tab!=='Maps'||map.map_id!==mid)return;
-   sweepData=result;if(!result.candidate)sweepPreview=false;
-   $('content').innerHTML=mapsView();paintMap();
+   sweepData=result;
+   if(!mapEditing()&&!$('dialog').open){$('content').innerHTML=mapsView();paintMap();}
  }catch(err){notify('Map data: '+err.message)}
  finally{mapLoading=false}
 }
-function chooseSweepFile(mid){
- const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;
- document.body.append(input);
- input.addEventListener('change',async()=>{
-   try{
-     const file=input.files[0];if(!file)return;
-     if(file.size>900000)throw Error('Sweep JSON exceeds the import size limit.');
-     const candidate=JSON.parse(await file.text());
-     ask('Import existing sweep','Confirm this was measured or transformed into the existing reference screen and uses the same slot layout. It will be held for review.','How did you verify the reference?',async reason=>{
-       await api('sweep_import',{map_id:mid,candidate,reason});notify('Sweep submitted for review.');
-       await loadMap();
-     });
-   }catch(err){notify(err.message)}finally{input.remove()}
- },{once:true});
- input.addEventListener('cancel',()=>input.remove(),{once:true});input.click();
-}
-
 function view(){
  const games=data.games.filter(g=>g.map_id===map.map_id);
  switch(tab){
@@ -246,15 +232,15 @@ async function refresh(){
  const result=await api('state');if(!key)return;data=result;
  $('login').hidden=true;$('shell').hidden=false;$('warning').hidden=true;
  $('connection').innerHTML='<span class="dot on"></span>Server online';
- if(!$('dialog').open&&!document.querySelector('button:active')){draw();if(tab==='Maps')await loadMap();}
+ if(!$('dialog').open&&!document.querySelector('button:active')&&!mapEditing()){draw();if(tab==='Maps')await loadMap();}
  }catch(e){$('warning').hidden=false;$('warning').textContent='Status unavailable. Display may be stale. '+e.message;
  $('connection').textContent='Server unavailable';$('loginError').textContent=e.message}
  finally{busy=false}
 }
-function signout(){sessionStorage.removeItem('serverKey');key='';data=null;sweepData=null;$('gate').reset();$('shell').hidden=true;$('login').hidden=false;$('content').innerHTML='';$('dialog').close()}
+function signout(){sessionStorage.removeItem('serverKey');key='';data=null;sweepData=null;calPreview=null;$('gate').reset();$('shell').hidden=true;$('login').hidden=false;$('content').innerHTML='';$('dialog').close()}
 $('gate').onsubmit=async e=>{e.preventDefault();key=$('token').value.trim();await refresh();if(data)sessionStorage.setItem('serverKey',key)};
-$('logout').onclick=signout;$('map').onchange=()=>{sweepPreview=false;draw();loadMap()};
-document.addEventListener('change',e=>{if(e.target.id==='sweepTrainer')sweepTrainer=e.target.value;rememberCal(e)});
+$('logout').onclick=signout;$('map').onchange=()=>{calPreview=null;calDraft.map_id='';calDraft.prepared=false;draw();loadMap()};
+document.addEventListener('change',e=>{rememberCal(e);if(e.target.dataset?.cal==='trainer')draw()});
 document.addEventListener('input',rememberCal);
 function ask(title,prompt,field,action,secret=false){
  const d=$('dialog'),input=$('field');
@@ -277,26 +263,30 @@ document.addEventListener('click',async e=>{
  const submit=async (route,body)=>{const r=await api(route,body);notify(r.command_id?'Requested. Await trainer confirmation.':r.backup?'Backup saved · '+r.backup:'Request complete')};
  if(act.startsWith('calibration_')){
    try{
-     if(act==='calibration_request'){const d=calDraft;const r=await api(act,{map_id:d.map_id||map.map_id,id:d.trainer||data.trainers.find(t=>!t.held&&t.online)?.id,prepared:d.prepared,weights:calWeights(),reason:d.reason});calDraft.prepared=false;calDraft.reason='';calPreview=null;notify('Calibration assigned. The trainer must confirm and start Scan.');await refresh();return}
+     if(act==='calibration_request'){
+       const d=calDraft,mid=(d.map_id.trim()||map.map_id),trainer=selectedCalTrainer();
+       if(!d.prepared)throw Error('Confirm the correct empty challenge is prepared.');
+       if(!trainer)throw Error('Choose an online trainer.');
+       el.disabled=true;
+       try{await api(act,{map_id:mid,id:trainer.id,prepared:true,weights:calWeights()});
+         calDraft.prepared=false;calPreview=null;notify('Calibration assigned. Open the prepared challenge and press Scan on the trainer.');await refresh();
+       }finally{el.disabled=false}return;
+     }
+     if(act==='calibration_close'){calPreview=null;draw();loadMap();return}
      if(act==='calibration_preview'){calPreview=await api('calibrations/'+id);Object.assign(calDraft,calPreview.weights);draw();return}
      if(act==='calibration_regenerate'){calPreview=await api(act,{id,weights:calWeights()});notify('Proposal regenerated from stored calibration.');draw();return}
-     if(['calibration_approve','calibration_reject','calibration_cancel'].includes(act)){ask(pretty(act),act==='calibration_approve'?'Publish the reviewed 64-slot configuration. Finish all normal games and queued training first. Existing compatible slot IDs are preserved.':'Record the decision. Live geometry is unchanged.','Reason',async reason=>{await api(act,{id,reason});calPreview=null;sweepData=null;notify('Calibration decision recorded.');await refresh()});return}
+     if(['calibration_approve','calibration_reject','calibration_cancel'].includes(act)){
+       ask({calibration_approve:'Publish calibration',calibration_reject:'Reject calibration',calibration_cancel:'Cancel calibration'}[act],
+         act==='calibration_approve'?'Publish the reviewed 64-slot configuration? Finish all normal games and queued training first. Existing compatible slot IDs are preserved.':'Existing published geometry stays unchanged.',
+         null,async()=>{await api(act,{id});calPreview=null;sweepData=null;notify('Calibration decision recorded.');});return;
+     }
    }catch(err){notify(err.message)}return
  }
- if(act.startsWith('sweep_')){
-   if(act==='sweep_preview'||act==='sweep_active'){sweepPreview=act==='sweep_preview';draw();return}
-   if(act==='sweep_terrain'){sweepTerrain=!sweepTerrain;draw();return}
-   if(act==='sweep_slots'){sweepSlots=!sweepSlots;draw();return}
-   if(act==='sweep_import'){chooseSweepFile(map.map_id);return}
-   if(act==='sweep_request'){
-     const mid=map.map_id,trainer=sweepTrainer;
-     ask('Request map sweep','The assigned trainer must wait for an empty, idle map, then submit the sweep for review.','Reason',async reason=>{await submit(act,{id:trainer,map_id:mid,reason});await loadMap()});return
-   }
-   if(['sweep_approve','sweep_reject','sweep_cancel'].includes(act)){
-     ask({sweep_approve:'Publish terrain revision',sweep_reject:'Reject proposal',sweep_cancel:'Cancel request'}[act],
-       act==='sweep_approve'?'Publish only after reviewing the preview. All slot coordinates and existing model weights stay unchanged. Trainers adopt at the next game boundary.':'Record your decision. Existing published map geometry is unchanged.',
-       'Reason',async reason=>{await submit(act,{id,reason});sweepPreview=false;await loadMap()});return
-   }
+ if(act==='map_terrain'||act==='map_slots'){if(act==='map_terrain')sweepTerrain=!sweepTerrain;else sweepSlots=!sweepSlots;draw();return}
+ if(act==='legacy_dismiss'){
+   const j=(data.legacy_sweeps||[]).find(x=>x.id===id);if(!j)return;
+   ask('Dismiss legacy sweep','Cancel this old assignment or reject its unpublished proposal? Published geometry stays unchanged.',null,
+     async()=>{await api(j.status==='submitted'?'sweep_reject':'sweep_cancel',{id,reason:'Operator dismissed obsolete terrain-only sweep'});notify('Legacy sweep dismissed.');});return;
  }
  if(act==='historical'){
  const [mid,digest]=id.split(':');const m=data.maps.find(x=>x.map_id===mid);

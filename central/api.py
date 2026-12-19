@@ -239,7 +239,7 @@ def build(store,admin_token,worker=True,discord_config=None):
     @routes.get(API+'/calibrations/assignments')
     async def calibration_assignments(r):
         device,_=auth(r)
-        return JS(await asyncio.to_thread(calibration.jobs,store,device))
+        return JS({'assignments':await asyncio.to_thread(calibration.jobs,store,device)})
 
     @routes.get(API+'/calibrations/{jid}')
     async def calibration_status(r):

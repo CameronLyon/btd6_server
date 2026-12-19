@@ -81,11 +81,18 @@ class TrainerTransport(unittest.IsolatedAsyncioTestCase):
         event=await asyncio.to_thread(ws_check)
         self.assertEqual(event['action'],'exploration')
         await asyncio.to_thread(d.handle_command,event)
+        # Transport-only fixture: simulate a capture matching the canonical
+        # reference frame. Real clients must verify their actual screenshot.
+        if hasattr(d,'verify_alignment') and d._needs_alignment():
+            geometry=d.cache.read_geometry()
+            frame=geometry['geometry']['canonical']['frame']
+            d.cfg['screen']={**d.cfg.get('screen',{}),'w':frame['w'],'h':frame['h']}
+            self.assertTrue(d.verify_alignment(matrix=np.eye(3)),d.block_reason)
         agent=DQNAgent(392,1038,d.cfg['agent'],np.random.default_rng())
         model=BuildModel(d.cfg,Knowledge(d.cache.knowledge_path()),np.random.default_rng())
         env=NS(model=model,rounds_done=20)
         if hasattr(agent,'install_published'):
-            self.assertTrue(d.attach(agent,env))
+            self.assertTrue(d.attach(agent,env),d.block_reason)
         else:
             agent.load(d.cache.active_model_path())
             d.installed=d.ready=True

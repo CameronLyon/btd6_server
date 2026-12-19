@@ -9,7 +9,7 @@ from .storage import audit
 ACTIONS={'stop','resume','skip_round','kill_switch','clear_kill','sync','exploration'}
 ALLOWED={'status','game_id','map_id','model_id','round','lives','money','exploration','pending_uploads',
          'task','error','kill_latched','calibration','reward','elapsed','tower_count','paused','sync_state',
-         'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots','calibration_job_id','calibration_phase'}
+         'map_revision','sweep_revision','alignment_status','alignment_rms','disabled_slots','calibration_job_id','calibration_phase','calibration_detail'}
 
 
 def online(t):
@@ -82,10 +82,27 @@ def heartbeat(store,trainer,session,data):
              for v in status.values()),'Invalid telemetry')
     if 'exploration' in status:
         require(number(status['exploration'],0,100),'Invalid exploration')
-    if status.get('map_id') and status['map_id'] not in store.profiles:
-        with store.db() as db:
-            require(not status.get('game_id') and db.execute("SELECT 1 FROM calibration_jobs WHERE map_id=? AND device_id=? AND status IN ('assigned','scanning','submitted')",(status['map_id'],trainer)).fetchone(),'Unknown map',409)
+    # A terminal calibration may still be cached on an idle discovery client.
+    # Keep its connection alive without turning an unknown map into a playable profile.
+    from .calibration import public as calibration_public,jobs
+    calibration_status=None
     with store.db(True) as db:
+        jid=status.get('calibration_job_id')
+        job=db.execute('SELECT * FROM calibration_jobs WHERE id=? AND device_id=?',
+                       (jid,trainer)).fetchone() if isinstance(jid,str) else None
+        if job:
+            calibration_status=calibration_public(job)
+        if status.get('map_id') and status['map_id'] not in store.profiles:
+            require(not status.get('game_id'),'Unknown map',409)
+            active=db.execute("SELECT 1 FROM calibration_jobs WHERE map_id=? AND device_id=? AND status IN ('assigned','scanning','submitted')",
+                              (status['map_id'],trainer)).fetchone()
+            if not active:
+                require(job and job['map_id']==status['map_id'],'Unknown map',409)
+                status['map_id']=None
+        if status.get('game_id'):
+            # Real game telemetry wins over stale calibration decorations.
+            for field in ('calibration_job_id','calibration_phase','calibration_detail'):
+                status.pop(field,None)
         require(db.execute('UPDATE trainers SET seen=?,status=?,connected=1 WHERE id=? AND session=?',
              (time.time(),json.dumps(status),trainer,session)).rowcount,'Stale session',401)
         # Cancel undelivered skip requests if the game ended, changed, or became held.
@@ -97,8 +114,7 @@ def heartbeat(store,trainer,session,data):
     with store.db() as db:
         joined=db.execute('SELECT map_id FROM sessions WHERE id=?',(session,)).fetchone()
         sweep_rev=current_revision(db,joined['map_id']) if joined and joined['map_id'] else None
-    from .calibration import jobs
-    return {'ok':True,'calibration_assignments':jobs(store,trainer),'commands':commands,'pending_commands':commands,'server_time':utc(),
+    return {'ok':True,'calibration_status':calibration_status,'calibration_assignments':jobs(store,trainer),'commands':commands,'pending_commands':commands,'server_time':utc(),
             'sweep_assignments':assignments(store,trainer),'current_sweep_revision':sweep_rev}
 
 
@@ -154,6 +170,7 @@ def summary(store):
                     FROM games WHERE state='trained' AND legacy=0 GROUP BY map_id""")
         audit_log=data('SELECT * FROM audit ORDER BY rowid DESC LIMIT 50')
         queue=data("SELECT state,count(*) as n FROM games GROUP BY state")
+        legacy_sweeps=data("SELECT id,map_id,device_id,status FROM sweep_jobs WHERE status IN ('assigned','scanning','submitted')")
         commands=data("""SELECT command_id,trainer_id,action,issued_at,expires_at,status,reason FROM commands
                        ORDER BY rowid DESC LIMIT 25""")
         for cmd in commands:
@@ -168,5 +185,5 @@ def summary(store):
                    spots=k.get('slot_eff',{}),builds=k.get('build_eff',{})))
     from .calibration import jobs, model_compatible
     for model in models: model['compatible']=model_compatible(store,model)
-    return dict(calibrations=jobs(store),maps=maps,requests=requests,history=history,trainers=trainers,games=games,held=held,models=models,totals=totals,audit=audit_log,
+    return dict(calibrations=jobs(store),legacy_sweeps=legacy_sweeps,maps=maps,requests=requests,history=history,trainers=trainers,games=games,held=held,models=models,totals=totals,audit=audit_log,
                 commands=commands,queue=queue,server_time=utc())

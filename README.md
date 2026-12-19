@@ -51,47 +51,36 @@ Run **Run_Tests.bat** or **python -B -m unittest discover -v**. The suite uses d
 
 For an independent HTTP smoke test, use a disposable directory, issue a token with **python server.py --data demo-data --issue demo**, set BTD6_DEMO_TOKEN to that token and run **python server.py --data demo-data --port 18765**. In a second terminal run **python client_example.py --disposable** once. These synthetic samples must never be sent to a real learner.
 
-## Maps and canonical terrain sweeps
+## Maps and published terrain
 
-Open **Maps** in the administrator dashboard and choose a provisioned map. The
-reference picture, color-coded sampled land/water/unplaceable cells, fixed slot
-numbers, trainer-reported alignment, assignment queue and revision history are
-visible. A sweep cannot run in the headless server: choose an approved trainer
-and **Request sweep**. Its client must implement the sweep contract below.
-It may finish its game first and must scan an empty, idle map. Cancel or review
-that one active job in the Maps tab. **Import sweep JSON** is also supported:
-upload the existing reference-space scan with the exact canonical slots/kinds,
-or a complete candidate envelope documented in docs/PROTOCOL.md. Confirm the
-reference provenance. Import is never immediate publication.
+Open Maps and choose a provisioned map using the dashboard map selector. The
+published reference, terrain, track (if calibrated), numbered slots, and Dartling
+aim are shown together. Expand trainer alignment or publication history only if
+needed. Full calibration is the sole assignment workflow in this dashboard.
+Older terrain-only API routes remain available for backward compatibility and
+their revisions are preserved. An unresolved old assignment/proposal can be
+explicitly dismissed from the full-calibration card; no published data is changed.
+A headless server cannot use the game screen itself.
 
-Preview a submitted sweep and publish or reject with a reason. Publication
-commits an immutable terrain revision in SQLite, included in existing backups.
-It does not change the model, replay, hero, slot count, slot ordering or
-canonical reference. The original seed geometry remains on disk unchanged.
-Only terrain grids using the exact reference lattice and retaining every slot's
-terrain kind can be published. An unplaceable sample is not a classified
-obstacle/path cell. Changed slots, new maps or hero/mode variants still require
-a separately provisioned compatible profile or explicit migration.
-
-After publication clients fetch the new sweep at the next safe game boundary.
-A game using a verified older published sweep may finish and upload. A missing
-sweep revision after terrain revision 2, an unknown revision, or an explicitly
-unverified alignment is held rather than trained. Older v1 clients continue
-to work against the original revision, but the dashboard marks their alignment
-as unreported; update the trainer before relying on shared placements.
+A game using a verified older sweep may finish and upload, but stale-layout
+games after 64-slot expansion are archive-only. Trainers verify the screen and
+fetch the new published revision at a safe game boundary.
 
 ## Full map calibration (64 slots)
 
 An operator prepares the correct empty custom one-round challenge before
 requesting full calibration. The server does not create challenges or configure
 the game. In Maps, enter the canonical map slug (including a not-yet-provisioned
-one), choose an online trainer, confirm preparation and request calibration.
+one), choose an online trainer, confirm preparation and select Assign full calibration.
+Leave the Map ID blank to use the selected map. No operator reason is required;
+the server generates its audit decision automatically.
 The trainer confirms locally before claiming. It sweeps terrain and records a
 complete slow purple/blue Bloon wave. No calibration actions count as training.
 The server validates a canonical lattice, generates a 64-slot proposal and
 computes a common Dartling target and alternative per-slot targets. Proximity,
 coverage, dispersal and clearance weights can be adjusted and the proposal
-regenerated without rescanning. This does not change the live layout until
+regenerated without rescanning. Select Preview on the submitted job, review the
+map, and publish or reject (no typed reason). This does not change the live layout until
 approval. An existing 32-slot layout keeps IDs 0-31 and their exact positions,
 and appends 32 new slots; later full calibrations preserve all 64 positions.
 A conflicting previously approved slot invalidates the proposal (rescan rather

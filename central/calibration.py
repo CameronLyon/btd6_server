@@ -67,10 +67,18 @@ def jobs(store,device=None):
         return [public(r) for r in rows]
 
 
-def request(store,mid,device,prepared,weight,reason):
+def operator_reason(value, default):
+    """Optional operator note; retain deterministic audit text without prompting."""
+    if value is None or (isinstance(value,str) and not value.strip()):
+        return default
+    require(isinstance(value,str) and len(value.strip())<=500,'Invalid operator note (maximum 500 characters)')
+    return value.strip()
+
+
+def request(store,mid,device,prepared,weight,reason=None):
     require(isinstance(mid,str) and re.fullmatch('[a-z0-9_]{1,60}',mid),'Use a canonical map slug')
     require(prepared is True,'Operator must prepare the correct empty one-round challenge first')
-    require(isinstance(reason,str) and 2<=len(reason.strip())<=500,'Record calibration reason')
+    reason=operator_reason(reason,'Operator requested prepared full calibration')
     from .sweeps import current_revision
     with store.layout_lock,store.db(True) as db:
         t=db.execute('SELECT t.held,c.revoked FROM trainers t JOIN credentials c ON c.owner=t.id WHERE t.id=?',(identifier(device),)).fetchone()
@@ -124,6 +132,7 @@ def fail(store,jid,device,reason):
             return public(r)
         require(r['status'] in ('assigned','scanning'),'Calibration is not active',409)
         db.execute("UPDATE calibration_jobs SET status='failed',updated=?,decision=? WHERE id=?",(utc(),reason,jid))
+        audit(db,device,jid,'calibration failed',reason)
         return public(_job(db,jid))
 
 
@@ -416,8 +425,10 @@ def migrate(store,old,cfg,td):
     return model.read_bytes(),encode(k),rp.read_bytes(),agent,rows
 
 
-def review(store,jid,action,reason):
-    require(isinstance(reason,str) and 2<=len(reason.strip())<=500,'Record a reason')
+def review(store,jid,action,reason=None):
+    require(action in ('approve','reject','cancel'),'Unknown calibration operation')
+    reason=operator_reason(reason,dict(approve='Operator approved calibration',
+        reject='Operator rejected calibration',cancel='Operator cancelled calibration')[action])
     from .sweeps import current_revision
     with store.layout_lock:
         with store.db() as db:
@@ -432,6 +443,7 @@ def review(store,jid,action,reason):
         if action!='approve':
             with store.db(True) as db:
                 db.execute('UPDATE calibration_jobs SET status=?,updated=?,decision=? WHERE id=?',('cancelled' if action=='cancel' else 'rejected',utc(),reason,jid))
+                audit(db,'admin',jid,'calibration '+('cancelled' if action=='cancel' else 'rejected'),reason)
                 return public(_job(db,jid))
         mid=row['map_id'];cfg=store.profiles.get(mid)
         require(sha(row['proposal'])==row['proposal_sha'] and sha(row['payload'])==row['payload_sha'],'Proposal checksum failed',503)
