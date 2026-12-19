@@ -142,6 +142,18 @@ weights:{proximity:35,coverage:30,dispersion:25,clearance:10}}. Preview GET
 approve/reject/cancel via /admin/calibration_approve, calibration_reject,
 calibration_cancel {id}. Operator reason is optional on all full-calibration admin operations; audit text is generated automatically. Trainer failure reason is still required. Preview includes geometry.scan.canonical_slots,
 track_grid, dartling_spot, slot_aim. Server fixes 64 slots (not configurable).
+Admin preview additionally includes track_review with reported round_end,
+bloon_color, usable_frames and slot_track_overlaps (slot IDs whose nearest
+canonical lattice cell overlaps the submitted track). This is advisory:
+a track raster can overlap a retained slot due to rounding or an overpass.
+Review the rendered map; no existing slot ID is changed. Preview verifies
+proposal, source calibration payload and reference checksums.
+After a failed scan, assign a new full calibration ID. A verified local
+terrain checkpoint may be reused by the same trainer for a track-only retry
+of the same prepared challenge and exact canonical identity, but submit the
+complete existing schema for the new job. No partial publication or reopening
+terminal jobs. No new trainer payload fields required.
+
 For already expanded maps, regenerate preserves all 64; weights only change
 selection of newly added positions, never learned coordinates.
 

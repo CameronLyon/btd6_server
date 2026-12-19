@@ -357,7 +357,26 @@ def preview(store,jid):
         row=_job(db,jid);out=public(row)
         if row['proposal'] is not None:
             require(sha(row['proposal'])==row['proposal_sha'],'Proposal checksum failed',503)
-            out['geometry']=decode(row['proposal'])
+            require(row['payload'] is not None and sha(row['payload'])==row['payload_sha'],
+                    'Calibration evidence checksum failed',503)
+            geo=decode(row['proposal'])
+            require(row['reference'] is not None and sha(row['reference'])==geo['reference_sha256'],
+                    'Reference checksum failed',503)
+            evidence=decode(row['payload'])
+            scan=geo['scan']
+            # New slots already exclude track cells. Retained slots may coincide
+            # with a rasterized centerline (e.g. quantization or an overpass).
+            # Flag for visual review; never move or discard learned slot IDs.
+            x,y,_,_=geo['field'];dx,dy=scan['step_x'],scan['step_y']
+            track=scan['track_grid']
+            overlaps=[]
+            for slot in scan['canonical_slots']:
+                c=round((slot['xy'][0]-x)/dx);r=round((slot['xy'][1]-y)/dy)
+                if 0<=r<len(track) and 0<=c<len(track[r]) and track[r][c]=='1':
+                    overlaps.append(slot['id'])
+            out['track_review']=dict(round_end=evidence['round_end'],bloon_color=evidence['bloon_color'],
+                                     usable_frames=evidence['frames'],slot_track_overlaps=overlaps)
+            out['geometry']=geo
             out['reference_image']='data:image/jpeg;base64,'+base64.b64encode(row['reference']).decode()
         return out
 

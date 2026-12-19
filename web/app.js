@@ -118,9 +118,13 @@ function calibrationPanel(){
 function mapsView(){
  const p=calPreview,g=p?.geometry,latest=(data.calibrations||[]).find(j=>j.id===p?.id);
  if(latest&&p)p.status=latest.status;
+ const review=p?.track_review;
+ const evidence=review?'<p>Reported wave end: <strong>'+pretty(review.round_end)+'</strong> · Bloon color: <strong>'+pretty(review.bloon_color)+'</strong> · '+fmt(review.usable_frames)+' usable frames</p>':'';
+ const overlaps=review?.slot_track_overlaps||[];
+ const warning=overlaps.length?'<div class="legacy-notice"><strong>Review track near existing slots</strong><p>Slot IDs '+h(overlaps.join(', '))+' overlap the detected track lattice. Verify the centerline and terrain before publishing. No learned slots have been moved.</p></div>':'';
  const proposal=g?card('Calibration preview: '+h(p.map_id),
    '64 slots · orange track · green land · blue water · red Dartling target',
-   '<canvas id="calCanvas" class="map-canvas" width="960" height="600"></canvas><p>'+fmt(g.scan.track_frames)+' analyzed frames · '+fmt(g.scan.path_cells)+' track cells · '+g.scan.canonical_slots.length+' proposed slots</p>',
+   '<canvas id="calCanvas" class="map-canvas" width="960" height="600"></canvas><p>'+fmt(g.scan.track_frames)+' analyzed frames · '+fmt(g.scan.path_cells)+' track cells · '+g.scan.canonical_slots.length+' proposed slots</p>'+evidence+warning,
    '<div class="actions">'+btn('calibration_close','Back to published map')+
    (p.status==='submitted'?btn('calibration_regenerate','Regenerate using weights above',p.id)+btn('calibration_approve','Publish 64-slot configuration',p.id,'primary'):'')+'</div>'):'';
  return calibrationPanel()+(proposal||terrainView());

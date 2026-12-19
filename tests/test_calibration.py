@@ -211,3 +211,53 @@ class CalibrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['legacy_sweeps'],[])
         j=await self.post('/admin/calibration_request',dict(map_id=MID,id=self.device,prepared=True),ADMIN)
         self.assertEqual(j['status'],'assigned')
+
+    async def test_track_timeout_retry_and_review_evidence(self):
+        old=await self.request(MID)
+        failed=await self.post(BASE+'/calibrations/'+old+'/fail',dict(reason='Track timeout: no verified wave end'))
+        self.assertEqual(failed['status'],'failed')
+        self.assertFalse(failed['has_proposal'])
+        self.assertEqual(self.store.current(MID),self.seed)
+        self.assertEqual(sweeps.active(self.store,MID)[0],self.rev)
+        self.assertEqual((await (await self.get(BASE+'/calibrations/'+old)).json())['decision'],
+                         'Track timeout: no verified wave end')
+        await self.post(BASE+'/calibrations/'+old+'/submit',self.fixture(MID),code=409)
+
+        # Retry is a fresh, explicitly assigned job. No server-side reopening
+        # or partial publication; the trainer may reuse verified terrain locally.
+        fresh=await self.request(MID)
+        self.assertNotEqual(fresh,old)
+        body=self.fixture(MID)
+        body['round_end']='wave_empty'
+        slot=self.cfg['spec']['slots'][0]
+        x,y,_,_=body['field']
+        c=round((slot['xy'][0]-x)/body['step_x'])
+        r=round((slot['xy'][1]-y)/body['step_y'])
+        line=body['track_grid'][r]
+        body['track_grid'][r]=line[:c]+'1'+line[c+1:]
+        self.assertEqual((await self.submit(fresh,body))['status'],'submitted')
+        preview=await (await self.get('/admin/calibrations/'+fresh,ADMIN)).json()
+        facts=preview['track_review']
+        self.assertEqual(facts['round_end'],'wave_empty')
+        self.assertEqual(facts['bloon_color'],'purple')
+        self.assertEqual(facts['usable_frames'],35)
+        self.assertIn(slot['id'],facts['slot_track_overlaps'])
+        self.assertEqual(preview['geometry']['scan']['canonical_slots'][:32],self.cfg['spec']['slots'])
+        self.assertEqual(self.store.current(MID),self.seed)
+        self.assertEqual(sweeps.active(self.store,MID)[0],self.rev)
+        # A late failure from the old job must not fail the newly submitted job.
+        self.assertEqual((await self.post(BASE+'/calibrations/'+old+'/fail',dict(reason='Late timeout')))['status'],'failed')
+        self.assertEqual((await (await self.get(BASE+'/calibrations/'+fresh)).json())['status'],'submitted')
+
+        # The preview must not present damaged evidence/reference to an operator.
+        with self.store.db(True) as db:
+            saved=db.execute('SELECT payload,reference FROM calibration_jobs WHERE id=?',(fresh,)).fetchone()
+            db.execute('UPDATE calibration_jobs SET payload=? WHERE id=?',(b'corrupt',fresh))
+        await self.get('/admin/calibrations/'+fresh,ADMIN,code=503)
+        with self.store.db(True) as db:
+            db.execute('UPDATE calibration_jobs SET payload=?,reference=? WHERE id=?',(saved['payload'],b'corrupt',fresh))
+        await self.get('/admin/calibrations/'+fresh,ADMIN,code=503)
+        with self.store.db(True) as db:
+            db.execute('UPDATE calibration_jobs SET reference=? WHERE id=?',(saved['reference'],fresh))
+        await self.get('/admin/calibrations/'+fresh,ADMIN)
+        self.assertEqual(self.store.current(MID),self.seed)
