@@ -181,8 +181,8 @@ def summary(store):
         model=store.current(mid)
         k=json.loads(store.artifact(model,'knowledge'))
         maps.append(dict(map_id=mid,mode=cfg['spec']['mode'],hero=cfg['spec']['hero'],model=model,
-                   slots=cfg['spec']['slots'],scores=k.get('score_log',[]),towers=k.get('type_eff',{}),
-                   spots=k.get('slot_eff',{}),builds=k.get('build_eff',{})))
+                   slots=cfg['spec']['slots'],scores=k.get('score_log',[]),placements=k.get('placement_counts',{}),
+                   placement_slots=k.get('placement_slot_counts',{})))
     from .calibration import jobs, model_compatible
     for model in models: model['compatible']=model_compatible(store,model)
     return dict(calibrations=jobs(store),legacy_sweeps=legacy_sweeps,maps=maps,requests=requests,history=history,trainers=trainers,games=games,held=held,models=models,totals=totals,audit=audit_log,

@@ -169,3 +169,23 @@ geometry.scan.slot_aim[id]. Convert through validated registration. Existing
 32-slot owners must reconnect/resync before starting next game; old layout
 packets are archive-only and old model downloads under new fingerprint return
 404. No reward, Discord controls or launch behavior changed.
+
+### Reward-only telemetry update
+No route or archive member changes. New game clients send {} or price-only
+knowledge_delta.json. Legacy observations/openings and retired changed-key
+fields are ignored; they never alter replay returns or the active knowledge.
+The server records only actual placement usage, prices and run metadata.
+The profile fingerprint continues to be authoritative: 392-input legacy
+remains accepted until explicit per-map migration. New schema:
+  obs_dim: 1144
+  obs_schema: 7+5T+T_target+9_threat+64*13+64*2_age_v2
+  board_slots: 64
+  tower_feats: 13
+  preprocessing: legacy-screen-normalized-v1+reward-only-raw-v2
+  n_actions: 1038 (32 slots) or 1934 (64 slots), unchanged
+First 184 globals and first 16 tower records retain their exact legacy
+meaning. The next 48 records use the same 13 fields. At 1016+2*n store
+normalized completed-round age and at 1017+2*n normalized pop-read age
+for tower record n; -1 denotes unknown or unoccupied. See the trainer
+handoff for complete producer requirements. Fingerprint from server's
+fingerprint_body; do not mix profile shapes or change scoring.

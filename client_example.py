@@ -29,7 +29,8 @@ def pack(members):
 def example(device,manifest,seed=42,n=32):
     rng=np.random.default_rng(seed)
     actions=manifest.get('n_actions',manifest.get('spec',{}).get('n_actions',1038))
-    s=rng.random((n+1,392),dtype=np.float32)
+    obs=manifest.get('obs_dim',manifest.get('spec',{}).get('obs_dim',392))
+    s=rng.random((n+1,obs),dtype=np.float32)
     a=rng.integers(0,actions,n,dtype=np.int32)
     remaining=np.arange(n,0,-1)
     k=np.minimum(remaining,8)
@@ -44,8 +45,7 @@ def example(device,manifest,seed=42,n=32):
     return {'metadata.json':meta,'result.json':dict(outcome='defeat',rounds_done=20,total_reward=-2.5),
         'replay.npz':buf.getvalue(),'actions.jsonl':b'\n'.join(json.dumps(dict(step=i,action=int(v))).encode()
         for i,v in enumerate(a)),'towers.json':[dict(tower_id=1,name='dart_monkey',slot=3,actual=[.08,.12])],
-        'rewards.json':{},'diagnostics.json':{},'knowledge_delta.json':{'observations':[
-        {'field':'type_eff','key':'dart_monkey','value':7.5},{'field':'slot_eff','key':'dart_monkey|3','value':7.5}]}}
+        'rewards.json':{},'diagnostics.json':{},'knowledge_delta.json':{}}
 
 
 def main():

@@ -56,6 +56,7 @@ def main():
     parser.add_argument('--discord',action='store_true',help='Enable the operator feed using environment variables')
     parser.add_argument('--issue',metavar='LABEL',help='Issue a device token and exit')
     parser.add_argument('--backup',action='store_true',help='Create a consistent data snapshot and exit')
+    parser.add_argument('--expand-observations',metavar='MAP_ID',help='Offline opt-in migration to 1144 inputs, after trainer update')
     args=parser.parse_args()
     home=args.data.resolve()
     home.mkdir(parents=True,exist_ok=True)
@@ -66,6 +67,11 @@ def main():
         return
     with exclusive(home):
         store=Store(home)
+        from central.raw_observations import clean_active, expand
+        if args.expand_observations:
+            print('Raw-observation checkpoint:',expand(store,args.expand_observations)['id'])
+            return
+        clean_active(store)
         keyfile=home/'admin.key'
         if not keyfile.exists():
             write(keyfile,secrets.token_urlsafe(36).encode())

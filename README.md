@@ -98,3 +98,27 @@ archives remain; incompatible previous-layout game uploads are archived without
 training and old checkpoints cannot be restored into a new layout. Back up first.
 The active profile is stored transactionally in SQLite; source seed files are not
 modified. See docs/PROTOCOL.md and Cursor_Calibration_64_Slots.txt for integration.
+
+## Reward-only tower learning
+Tower effectiveness and opening-outcome estimates are retired. The server
+ignores legacy effectiveness/opening deltas rather than rejecting otherwise
+valid gameplay. Technical price changes still follow the existing checks.
+Archived packets and checkpoints remain immutable. On normal server startup,
+an active checkpoint with obsolete knowledge receives a new clean knowledge
+version with identical weights and replay. The dashboard reports placements
+recorded in newly trained games, not inferred effectiveness or tower quality.
+Reward calculation and replay targets are unchanged.
+
+The default observation width remains 392 until the operator explicitly
+migrates a map after upgrading the trainers. Use the same Python environment
+and data directory as normal server startup:
+  python server.py --expand-observations skull_tweak
+Stop the server first, back up all maps, finish in-flight games, review held
+packets, and drain the queue. A new fingerprint and model version is published:
+184 global + 64x13 unchanged raw tower records + 64x2 age/read-age = 1144.
+The previous 392 input columns and weights are retained; new first-layer
+weights are zero, and old replay rows have zero additional tower records and
+-1 unknown ages. Rewards, actions, map positions, and old archives are kept.
+Older-schema packets uploaded afterward are archived and cannot be directly
+released; old model weights cannot be directly restored into the new schema.
+There is no automatic observation-width change when installing this update.

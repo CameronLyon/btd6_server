@@ -123,7 +123,12 @@ class Store:
         with self.db() as db:
             for row in db.execute('SELECT lp.*,m.fingerprint FROM layout_profiles lp JOIN maps m ON m.id=lp.map_id'):
                 cfg=decode(row['profile'])
-                require(cfg['fingerprint']==row['fingerprint'] and len(cfg['spec']['slots'])==64 and cfg['spec']['n_actions']==1934,'Invalid persisted layout',503)
+                spec=cfg['spec'];body=cfg['fingerprint_body']
+                nslots=len(spec['slots'])
+                require(cfg['fingerprint']==row['fingerprint']==sha(encode(body)) and
+                        cfg['spec_sha256']==sha(encode(spec)) and nslots in (32,64) and
+                        spec['n_actions']==142+28*nslots and spec['obs_dim'] in (392,1144) and
+                        body['obs_dim']==spec['obs_dim'],'Invalid persisted layout',503)
                 self.profiles[row['map_id']]=cfg
         require(self.profiles,'No profiles installed')
 
@@ -186,7 +191,8 @@ class Store:
             vid=uid()
             model=source/'model.npz'
             agent=validate_model(model,cfg)
-            knowledge=decode((source/'knowledge.json').read_bytes())
+            from .reward_only import clean
+            knowledge=clean(decode((source/'knowledge.json').read_bytes()))
             require(knowledge.get('hero_trained')==spec['hero'],'Seed hero mismatch')
             rows=replay((source/'replay.npz').read_bytes(),spec,True)
             self.publish_files(mid,vid,model.read_bytes(),encode(knowledge),(source/'replay.npz').read_bytes())
@@ -311,7 +317,7 @@ class Store:
             if r_hash and db.execute("SELECT 1 FROM games WHERE map_id=? AND replay_hash=? AND state IN ('queued','training','trained','held')",(mid,r_hash)).fetchone():
                 flags.append('Identical replay under another game ID')
             if historical:
-                flags.append('Archived: previous slot layout; never trained directly')
+                flags.append('Archived: previous model schema or slot layout; never trained directly')
             state='archived' if historical else (('held' if flags else 'queued') if p['complete'] else 'archived')
             write(ref,data)
             db.execute('INSERT INTO games VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -350,7 +356,7 @@ class Store:
                 g=db.execute('SELECT * FROM games WHERE game_id=?',(target,)).fetchone()
                 require(g and g['state']=='held','Game is not on hold',409)
                 if action=='release':
-                    require(not db.execute('SELECT 1 FROM archived_layout_games WHERE game_id=?',(target,)).fetchone(),'Previous-layout packet cannot be released for training',409)
+                    require(not db.execute('SELECT 1 FROM archived_layout_games WHERE game_id=?',(target,)).fetchone(),'Previous-schema/layout packet cannot be released for training',409)
                     require(not db.execute('SELECT held FROM trainers WHERE id=?',(g['trainer_id'],)).fetchone()[0],
                             'Unhold the trainer before releasing this packet',409)
                     require(not db.execute("""SELECT 1 FROM games WHERE map_id=? AND replay_hash=? AND

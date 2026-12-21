@@ -12,7 +12,6 @@ import numpy as np
 
 MIB = 1024 * 1024
 FIELDS = ('s', 'a', 'r', 's2', 'm2', 'd', 'g')
-EFFECT = {'type_eff', 'slot_eff', 'path_eff', 'build_eff', 'combo_eff', 'hero_eff'}
 OUTCOMES = {'victory', 'defeat', 'aborted', 'interrupted', 'technical_failure', 'lost_tracking', 'timeout'}
 MEMBERS = {'manifest.json', 'metadata.json', 'actions.jsonl', 'replay.npz', 'result.json',
            'towers.json', 'pops.jsonl', 'knowledge_delta.json', 'rewards.json', 'diagnostics.json'}
@@ -128,26 +127,17 @@ def digest_rows(rows):
 
 
 def valid_delta(d, spec):
-    allowed = {'observations': EFFECT, 'openings': {'open_rec','open_exact'},
-               'prices': {'place_cost','upg_cost'}}
-    require(d.keys() <= allowed.keys(), 'Send only incremental knowledge events')
-    for group,events in d.items():
-        require(isinstance(events,list) and len(events)<=4096, 'Bad knowledge event list')
-        for e in events:
-            field, key = e['field'], e['key']
-            require(field in allowed[group] and isinstance(key,str) and
-                    re.fullmatch(r'[a-zA-Z0-9_+|:.-]{1,512}',key), 'Invalid knowledge key')
-            if field=='hero_eff':
-                require(key.isdigit() and int(key)<len(spec['slots']), 'Invalid hero slot')
-            elif group!='openings':
-                require(key.split('|')[0] in spec['towers'], 'Unknown tower key')
-                if field in {'slot_eff','combo_eff'}:
-                    slot = key.split('|')[1]
-                    require(slot.isdigit() and int(slot)<len(spec['slots']), 'Invalid knowledge slot')
-            if group=='openings':
-                require(type(e['success']) is bool,'Invalid opening')
-            else:
-                require(number(e['value'],1 if group=='prices' else -1e6,1e6),'Bad knowledge value')
+    # Retired observation/opening events are tolerated for old clients, but
+    # never interpreted or applied. Keep strict validation of active prices.
+    require(d.keys() <= {'observations','openings','prices'}, 'Send only incremental knowledge events')
+    events=d.get('prices',[])
+    require(isinstance(events,list) and len(events)<=4096, 'Bad price event list')
+    for e in events:
+        field,key=e['field'],e['key']
+        require(field in {'place_cost','upg_cost'} and isinstance(key,str) and
+                re.fullmatch(r'[a-zA-Z0-9_+|:.-]{1,512}',key), 'Invalid price key')
+        require(key.split('|')[0] in spec['towers'], 'Unknown tower key')
+        require(number(e['value'],1,1e6),'Bad price value')
 
 
 def parse_packet(data, profiles, trainer, importing=False):

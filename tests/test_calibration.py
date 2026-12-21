@@ -124,6 +124,16 @@ class CalibrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.current(MID),new)
         self.assertEqual(self.store.profiles[MID]['fingerprint'],cfg['fingerprint'])
         self.assertEqual(sweeps.active(self.store,MID)[0],3)
+        # Optional observation migration must also support an already-calibrated 64-slot map.
+        from central.raw_observations import expand, RAW_DIM
+        expanded=expand(self.store,MID)
+        cfg2=self.store.profiles[MID]
+        self.assertEqual(cfg2['spec']['obs_dim'],RAW_DIM)
+        self.assertEqual(cfg2['spec']['slots'],cfg['spec']['slots'])
+        self.assertEqual(cfg2['spec']['n_actions'],1934)
+        self.assertEqual(expanded['samples'],new['samples'])
+        self.assertEqual(sweeps.active(self.store,MID)[0],3)
+        self.assertEqual(Store(self.root).profiles[MID]['fingerprint'],cfg2['fingerprint'])
 
     async def test_new_map_and_no_cross_map_weights(self):
         j=await self.request('new_map')
@@ -261,3 +271,4 @@ class CalibrationTest(unittest.IsolatedAsyncioTestCase):
             db.execute('UPDATE calibration_jobs SET reference=? WHERE id=?',(saved['reference'],fresh))
         await self.get('/admin/calibrations/'+fresh,ADMIN)
         self.assertEqual(self.store.current(MID),self.seed)
+

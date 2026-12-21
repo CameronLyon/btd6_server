@@ -33,8 +33,9 @@ class CursorArchiveTest(unittest.TestCase):
             mid='skull_tweak'
             manifest={**store.current(mid),'fingerprint':fp}
             k=json.loads(store.artifact(manifest,'knowledge'))
-            old,n=k['type_eff']['dart_monkey']
-            expected=old
+            self.assertNotIn('type_eff',k)
+            # Deliberately incompatible historical effectiveness count. It must be ignored.
+            old,n=100,999
             for i,sample in enumerate([5,45]):
                 t=uid()
                 with store.db(True) as db:
@@ -43,7 +44,7 @@ class CursorArchiveTest(unittest.TestCase):
                 meta=g['metadata.json']
                 meta.update(map_revision=1,trainer_id=t)
                 v=round(old+.3*(sample-old),3)
-                expected=round(expected+.3*(sample-expected),3)
+                # Retired client count must not block the replay.
                 patch=knowledge_delta(k,{'type_eff':{'dart_monkey':[v,n+1]}},['type_eff'])
                 with np.load(io.BytesIO(g['replay.npz'])) as arr:
                     arrays=dict(arr)
@@ -55,9 +56,9 @@ class CursorArchiveTest(unittest.TestCase):
                 train_one(store,steps=1)
             final=store.current(mid)
             self.assertEqual(final['version'],3)
-            score,count=json.loads(store.artifact(final,'knowledge'))['type_eff']['dart_monkey']
-            self.assertEqual(count,n+2)
-            self.assertAlmostEqual(score,expected,delta=.002)
+            knowledge=json.loads(store.artifact(final,'knowledge'))
+            self.assertNotIn('type_eff',knowledge)
+            self.assertEqual(knowledge['placement_counts']['dart_monkey'],2)
             agent=DQNAgent(392,1038,cfg['agent'],np.random.default_rng())
             agent.load(str(store.folder(mid)/'models'/(final['id']+'.npz')))
             self.assertTrue(np.isfinite(agent.q_values(np.zeros(392))).all())

@@ -54,10 +54,11 @@ function chart(scores){
  values.map((v,i)=>'<circle cx="'+x(i)+'" cy="'+y(v)+'" r="'+(i===values.length-1?5:3.25)+'" fill="#087964" stroke="white"><title>Game '+(i+1)+' · '+fmt(v)+'</title></circle>').join('')+
  '<text x="48" y="231">Oldest</text><text x="576" y="231" text-anchor="end">Latest</text></svg>';
 }
-const ranking=obj=>Object.entries(obj).sort((a,b)=>b[1][1]-a[1][1]);
+const ranking=obj=>Object.entries(obj||{}).sort((a,b)=>b[1]-a[1]);
 function bars(){
- const list=ranking(map.towers).slice(0,6);
- return '<div class="bars">'+list.map(([name,[score,n]])=>'<div><div class="row"><span>'+pretty(name)+'</span><small>'+fmt(n)+' samples</small></div><div class="rail"><svg><rect width="'+Math.min(100,100*n/list[0][1][1])+'%" height="6"/></svg></div></div>').join('')+'</div>';
+ const list=ranking(map.placements).slice(0,6);
+ if(!list.length)return empty('No placement counts yet','Newly trained games will populate this chart.');
+ return '<div class="bars">'+list.map(([name,n])=>'<div><div class="row"><span>'+pretty(name)+'</span><small>'+fmt(n)+' placements</small></div><div class="rail"><svg><rect width="'+Math.min(100,100*n/list[0][1])+'%" height="6"/></svg></div></div>').join('')+'</div>';
 }
 function requests(){
  return data.requests.length?card('Connection requests','Verify the device ID on the trainer before approval. Restart the trainer after approval.',table(['Name','Device ID','Requested','Decision'],data.requests.map(x=>[h(x.name),h(x.device_id),time(x.requested),btn('approve','Approve',x.device_id)+' '+btn('deny','Deny',x.device_id,'red')]))):'';
@@ -74,7 +75,7 @@ function overview(){
  stat('Trainers online',online+' / '+data.trainers.length,'Across all maps')+
  stat('Win rate',all?fmt(100*all.wins/all.games)+'%':'—',fmt(all?.games||0)+' server games')+'</div>'+
  '<div class="split"><article>'+head('Reward history','Last '+map.scores.length+' scores, including imported history',pill('Per game','on'))+chart(map.scores)+'</article>'+
- '<article>'+head('Most used towers','Ranked by recorded effectiveness samples')+bars()+'</article></div>'+
+ '<article>'+head('Most used towers','Recorded placements in trained games since this update')+bars()+'</article></div>'+
  requests()+card('Trainer status','Live across all maps',trainerList(),btn('goto','Manage trainers','Trainers'));
 }
 function trainer(t){
@@ -207,11 +208,11 @@ function view(){
  case 'Maps':return mapsView();
  case 'Games':return card('Game archive','Latest 150 submissions across the server, filtered by map',table(
  ['Received','Trainer','Outcome','Rounds','Reward','Samples','Sweep','State','Game ID'],games.map(g=>[time(g.created),h(g.name),pretty(g.outcome),fmt(g.rounds_done),fmt(g.reward),fmt(g.samples),g.sweep_revision?'v'+fmt(g.sweep_revision):'Unreported',pill(g.state,g.state==='held'?'hold':''),short(g.game_id)])));
- case 'Knowledge':return '<div class="split"><article>'+head('Tower performance','Smoothed efficiency and recorded observations')+
- table(['Tower','Efficiency','Samples'],ranking(map.towers).map(([name,[v,n]])=>[pretty(name),fmt(v),fmt(n)]))+'</article><article>'+head('Placement evidence','Best observed score per slot with at least 3 samples')+
- table(['Slot','Terrain','Tower','Score'],map.slots.map(slot=>{const top=Object.entries(map.spots).filter(([k,v])=>k.endsWith('|'+slot.id)&&v[1]>=3).sort((a,b)=>b[1][0]-a[1][0])[0];return [slot.id,h(slot.kind),pretty(top?.[0].split('|')[0]),fmt(top?.[1][0])]}))+'</article></div>';
+ case 'Knowledge':return '<div class="split"><article>'+head('Tower usage','Recorded placements in trained games; not a performance score')+
+ table(['Tower','Placements'],ranking(map.placements).map(([name,n])=>[pretty(name),fmt(n)]))+'</article><article>'+head('Placement history','Recorded usage by slot since this update')+
+ table(['Slot','Terrain','Placements'],map.slots.map(slot=>[slot.id,h(slot.kind),fmt(Object.entries(map.placement_slots||{}).filter(([k])=>k.endsWith('|'+slot.id)).reduce((sum,[k,n])=>sum+n,0))]))+'</article></div>';
  case 'Models':return card('Published checkpoints','Restoring creates a new version with the selected weights and optimizer. Current knowledge and replay stay in use.',table(
- ['Version','Published','Samples','Updates','Mean loss','Model ID',''],data.models.filter(m=>m.map_id===map.map_id).map(m=>['v'+m.version,time(m.created),fmt(m.samples),fmt(m.updates),m.loss?.toFixed(4)??'—',short(m.id),m.id===map.model.id?pill('Active','on'):m.compatible===false?pill('Previous layout','hold'):btn('rollback','Restore',m.id)])),btn('backup','Back up all maps'));
+ ['Version','Published','Samples','Updates','Mean loss','Model ID',''],data.models.filter(m=>m.map_id===map.map_id).map(m=>['v'+m.version,time(m.created),fmt(m.samples),fmt(m.updates),m.loss?.toFixed(4)??'—',short(m.id),m.id===map.model.id?pill('Active','on'):m.compatible===false?pill('Previous schema/layout','hold'):btn('rollback','Restore',m.id)])),btn('backup','Back up all maps'));
  case 'Irregularities':return card('Held for review','Across all maps. Held data cannot update weights or shared knowledge.',data.held.length?table(['Trainer','Map','Game','Reason','Review'],data.held.map(g=>
  [h(g.name),pretty(g.map_id),short(g.game_id),h(g.evidence.join(' · ')),btn('release','Release',g.game_id)+' '+btn('reject','Reject',g.game_id,'red')])):empty('Review queue is clear','Flagged games will appear here before training.'))+
  card('Trainer holds','A hold blocks queued, in-progress and future submissions from publication. Unholding does not release individual games.',table(['Device','Identity','Held games','Status',''],data.trainers.map(t=>[h(t.name),short(t.id),data.held.filter(g=>g.trainer_id===t.id).length,pill(t.held?'Held':'Accepting',t.held?'hold':'on'),btn(t.held?'unhold':'hold',t.held?'Unhold':'Hold data',t.id)])))+

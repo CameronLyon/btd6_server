@@ -9,6 +9,7 @@ import numpy as np
 
 from .packets import FIELDS, digest_rows, encode, decode, parse_packet, require, sha, uid, utc
 from .storage import audit, validate_model, write, serialized
+from .reward_only import clean, PRICES
 
 LOG=logging.getLogger('learner')
 
@@ -20,19 +21,14 @@ def apply_events(k,packet,rows):
     if packet['legacy']:
         return
     k.setdefault('games',{'n':0})['n']+=1
+    placements=k.setdefault('placement_counts',{})
+    slots=k.setdefault('placement_slot_counts',{})
     for tower in packet['towers']:
-        k.setdefault('type_last_game',{})[tower['name']]=k['games']['n']
+        name=tower['name']
+        placements[name]=placements.get(name,0)+1
+        key=f"{name}|{tower['slot']}"
+        slots[key]=slots.get(key,0)+1
     delta=packet['delta']
-    for e in delta.get('observations',[]):
-        book=k.setdefault(e['field'],{})
-        key=e['key']
-        mean,n=book.get(key,[0,0])
-        alpha=max(1/(n+1),0.4 if e['field']=='hero_eff' else 0.3)
-        book[key]=[round(mean+alpha*(e['value']-mean),4 if e['field']=='hero_eff' else 3),min(n+1,1000)]
-    for e in delta.get('openings',[]):
-        entry=k.setdefault(e['field'],{}).setdefault(e['key'],[0,0])
-        entry[0]+=int(e['success'])
-        entry[1]+=1
     for e in delta.get('prices',[]):
         k.setdefault(e['field'],{})[e['key']]=int(e['value'])
     r=packet['result']
@@ -64,11 +60,12 @@ def advance(store,game,steps=None):
         digests=[digests[j] for j in keep]
     cfg=store.profiles[mid]
     old=store.current(mid)
-    k=decode(store.artifact(old,'knowledge'))
+    k=clean(decode(store.artifact(old,'knowledge')))
     if pkt['delta'].get('semantics')=='replace_changed_keys':
         from .compat import merge_patch
-        base=decode(store.artifact(store.model(pkt['meta']['model_id']),'knowledge'))
-        merge_patch(k,base,pkt['delta'])
+        if PRICES.intersection(pkt['delta']['keys']):
+            base=decode(store.artifact(store.model(pkt['meta']['model_id']),'knowledge'))
+            merge_patch(k,base,pkt['delta'])
         pkt['delta']={}
     k.setdefault('action_visits',{'counts':{}})['n']=cfg['spec']['n_actions']
     apply_events(k,pkt,rows)
@@ -137,11 +134,11 @@ def rollback(store,vid):
     """Restore a model and optimizer without discarding new knowledge or replay."""
     previous=store.model(vid)
     from .calibration import model_compatible
-    require(model_compatible(store,previous),'Cannot restore weights from a different slot layout',409)
+    require(model_compatible(store,previous),'Cannot restore weights from a different model schema or slot layout',409)
     mid=previous['map_id']
     current=store.current(mid)
     new=uid()
-    store.publish_files(mid,new,store.artifact(previous,'models'),store.artifact(current,'knowledge'),
+    store.publish_files(mid,new,store.artifact(previous,'models'),encode(clean(decode(store.artifact(current,'knowledge')))),
                         store.artifact(current,'replays'))
     with store.db(True) as db:
         require(db.execute('SELECT current FROM maps WHERE id=?',(mid,)).fetchone()[0]==current['id'],

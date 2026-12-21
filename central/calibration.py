@@ -411,7 +411,7 @@ def build_profile(template,mid,geo,revision,seed_hash):
 def migrate(store,old,cfg,td):
     """Retain exact old coordinates and action meaning. New slots have no historical visits."""
     mid=old['map_id']; oldcfg=store.profiles[mid]
-    agent=DQNAgent(392,1934,cfg['agent'],np.random.default_rng(67))
+    agent=DQNAgent(cfg['spec']['obs_dim'],cfg['spec']['n_actions'],cfg['agent'],np.random.default_rng(67))
     rows={}
     if old:
         oldpath=Path(td)/'old.npz';write(oldpath,store.artifact(old,'models'))
@@ -434,7 +434,8 @@ def migrate(store,old,cfg,td):
         mask=np.zeros((len(rows['a']),1934),bool);mask[:,mapping]=rows['m2'];rows['m2']=mask
         n=len(rows['a']);agent.replay.n=n;agent.replay.i=n%agent.replay.cap
         for key,v in rows.items():getattr(agent.replay,key)[:n]=v
-        k=decode(store.artifact(old,'knowledge'))
+        from .reward_only import clean
+        k=clean(decode(store.artifact(old,'knowledge')))
         av=k.get('action_visits',{}).get('counts',{})
         k['action_visits']={'n':1934,'counts':{str(int(mapping[int(i)])):v for i,v in av.items() if str(i).isdigit() and int(i)<len(mapping)}}
     else:
@@ -490,7 +491,7 @@ def review(store,jid,action,reason=None):
             if old:
                 model,k,replays,agent,rows=migrate(store,old,profile,td)
             else:
-                agent=DQNAgent(392,1934,profile['agent'],np.random.default_rng())
+                agent=DQNAgent(profile['spec']['obs_dim'],profile['spec']['n_actions'],profile['agent'],np.random.default_rng())
                 # New map: no training samples or weights from another map.
                 p=Path(td)/'model.npz';r=Path(td)/'replay.npz';agent.save(str(p),str(r))
                 validate_model(p,profile);model=p.read_bytes();replays=r.read_bytes();rows={}
